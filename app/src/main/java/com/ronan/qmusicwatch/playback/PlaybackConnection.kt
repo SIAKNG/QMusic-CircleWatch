@@ -151,7 +151,10 @@ class PlaybackConnection(context: Context) {
             }
         }
     }
+    internal var pauseGeneration: Long = 0L
+        private set
     fun pause() {
+        pauseGeneration++
         awaitingPlaybackMediaId = null
         _buffering.value = false
         withController(MediaController::pause)

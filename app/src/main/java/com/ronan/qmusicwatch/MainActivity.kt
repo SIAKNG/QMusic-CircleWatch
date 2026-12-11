@@ -655,7 +655,7 @@ class MainActivity : ComponentActivity() {
                 .padding(padding)
                 .padding(top = appDimensions.topSafeInset)
                 .watchSwipeBack(
-                    enabled = swipeBackEnabled,
+                    enabled = swipeBackEnabled && currentRoute != "player",
                     thresholdPx = swipeThresholdPx,
                     leftEdgePx = swipeLeftEdgePx,
                     onBack = if (currentRoute == "player" && playerVolumePanel) {
@@ -711,7 +711,6 @@ class MainActivity : ComponentActivity() {
                     profileLoaded = pageState.profileLoaded,
                     playlists = writablePlaylists(pageState.library?.playlists.orEmpty()),
                     liked = pageState.library?.liked?.any { it.id == displayedTrack?.id } == true,
-                    openQueue = { nav.navigate("queue") },
                     showVolumePanel = playerVolumePanel,
                     onVolumePanelChange = { playerVolumePanel = it },
                     onBack = { nav.popBackStack() },
@@ -1351,13 +1350,15 @@ private fun decodeServerQrImage(value: String) = runCatching {
     activeQuality: String,
     playbackLoading: Boolean,
     profile: UserProfile?, profileLoaded: Boolean, playlists: List<MusicCollection>, liked: Boolean,
-    openQueue: () -> Unit, onBack: () -> Unit, initialPage: Int = 0,
+    onBack: () -> Unit, initialPage: Int = 0,
     lyricsLoading: Boolean = false, lyricsError: String? = null,
     showVolumePanel: Boolean = false, onVolumePanelChange: (Boolean) -> Unit = {},
 ) {
     val dimensions = LocalWatchDimensions.current
+    val playerEdgeThreshold = with(LocalDensity.current) { 54.dp.toPx() }
+    val playerEdgeWidth = with(LocalDensity.current) { 48.dp.toPx() }
     if (track == null) return BoxWithConstraints(
-        Modifier.fillMaxSize().background(Color.Black),
+        Modifier.fillMaxSize().background(Color.Black).watchSwipeBack(true, playerEdgeThreshold, playerEdgeWidth, onBack),
         contentAlignment = Alignment.Center,
     ) {
         val horizontalInset = if (dimensions.isRound) maxWidth * .15f else 4.dp
@@ -1373,6 +1374,9 @@ private fun decodeServerQrImage(value: String) = runCatching {
     }
     val engineLoading by vm.playbackLoading.collectAsStateWithLifecycle()
     val loading = playbackLoading || engineLoading
+    val crownPreview by vm.crownSeekPreview.collectAsStateWithLifecycle()
+    val seekPreview = crownPreview?.takeIf { it.trackId == track.id }
+    var seekEnabled by rememberSaveable { mutableStateOf(false) }
     var position by remember(track.id) { mutableLongStateOf(0L) }
     var duration by remember(track.id) { mutableLongStateOf(0L) }
     var playing by remember(track.id) { mutableStateOf(false) }
@@ -1413,10 +1417,14 @@ private fun decodeServerQrImage(value: String) = runCatching {
     val focusedLyricIndex = if (manualLyricSelection) {
         centeredLyricIndex.takeIf { it >= 0 } ?: active
     } else active
-    val pager = rememberPagerState(initialPage = initialPage) { 2 }
+    val pager = rememberPlayerPagerState(initialPage)
     LaunchedEffect(track.id, pager.settledPage) { vm.ensureLyrics() }
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
+    BackHandler(enabled = !showVolumePanel && pager.currentPage != PLAYER_CONTROLS_PAGE) {
+        vm.finishCrownSeek()
+        scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) }
+    }
     BackHandler(enabled = showVolumePanel) { onVolumePanelChange(false) }
     var locked by rememberSaveable { mutableStateOf(false) }
     var lyricChromeVisible by remember(track.id) { mutableStateOf(true) }
@@ -1428,7 +1436,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
     val view = LocalView.current
     val lyricHaptics = LocalHapticFeedback.current
     val crownHaptics = rememberCrownHaptics()
-    val lyricCrown = rememberCrownScroll(listState, !locked && pager.currentPage == 1) {
+    val lyricCrown = rememberCrownScroll(listState, !locked && pager.currentPage == PLAYER_LYRICS_PAGE) {
         manualLyricSelection = true
         manualLyricInteraction++
     }
@@ -1440,13 +1448,25 @@ private fun decodeServerQrImage(value: String) = runCatching {
         }
         return true
     }
+    val seekInputEnabled = seekEnabled && !locked && pager.currentPage == PLAYER_CONTROLS_PAGE &&
+        !showVolumePanel && !showPlaylistDialog && !showQualityDialog && !showModeDialog && !showOptionsDialog
+    fun applySeek(pixels: Float, timeMs: Long): Boolean {
+        if (seekInputEnabled && (!loading || seekPreview != null) && vm.offerCrownSeek(track.id, pixels, timeMs)) crownHaptics.tick()
+        return true
+    }
     val hardwareVolumeAction = rememberUpdatedState(newValue = { direction: Int ->
         // Some crowns report volume keys instead of a rotary scroll event.
-        applyVolumeStep(-direction, android.os.SystemClock.uptimeMillis())
+        if (seekInputEnabled) applySeek(-direction * 24f, android.os.SystemClock.uptimeMillis())
+        else applyVolumeStep(-direction, android.os.SystemClock.uptimeMillis())
     })
     fun handleRotary(pixels: Float, timeMs: Long): Boolean {
         if (locked) return true
-        if (!showVolumePanel) return if (pager.currentPage == 1) lyricCrown.offer(pixels, timeMs) else true
+        if (pager.currentPage == PLAYER_QUEUE_PAGE && !showVolumePanel) return false
+        if (!showVolumePanel) return when {
+            pager.currentPage == PLAYER_LYRICS_PAGE -> lyricCrown.offer(pixels, timeMs)
+            seekInputEnabled -> applySeek(pixels, timeMs)
+            else -> true
+        }
         if (abs(pixels) >= 5f) {
             rotaryVolumeDirection(pixels)?.let { applyVolumeStep(it, timeMs) }
         }
@@ -1475,7 +1495,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
         // A tap on a player control can move focus away from the rotary target.
         // Reclaim it whenever the player/lyrics page changes or lock mode ends.
         delay(80)
-        focusRequester.requestFocus()
+        if (pager.currentPage != PLAYER_QUEUE_PAGE) focusRequester.requestFocus()
     }
     LaunchedEffect(track.id, lowPowerPlayer) {
         var elapsed = 0L
@@ -1483,11 +1503,16 @@ private fun decodeServerQrImage(value: String) = runCatching {
         while (true) {
             if (pager.isScrollInProgress) { delay(80); continue }
             val (playingNow, positionNow, durationNow) = vm.playbackSnapshot(track.id)
+            vm.observeCrownSeek(track.id, playingNow)
             position = positionNow; duration = durationNow; playing = playingNow
             elapsed += interval
             if (elapsed >= 10_000) { elapsed = 0; vm.savePlaybackState() }
             delay(interval)
         }
+    }
+    DisposableEffect(vm) { onDispose { vm.finishCrownSeek() } }
+    LaunchedEffect(pager.currentPage, showVolumePanel, locked, showOptionsDialog, showQualityDialog, showModeDialog, showPlaylistDialog) {
+        if (pager.currentPage != PLAYER_CONTROLS_PAGE || showVolumePanel || locked || showOptionsDialog || showQualityDialog || showModeDialog || showPlaylistDialog) vm.finishCrownSeek()
     }
     suspend fun centerLyric(index: Int) {
         if (index !in lyrics.indices) return
@@ -1530,22 +1555,24 @@ private fun decodeServerQrImage(value: String) = runCatching {
         }
     }
     LaunchedEffect(track.id, active, lyrics.size, manualLyricSelection, pager.settledPage, pager.isScrollInProgress) {
-        if (pager.settledPage == 1 && !pager.isScrollInProgress && active >= 0 && lyrics.isNotEmpty() && !manualLyricSelection) {
+        if (pager.settledPage == PLAYER_LYRICS_PAGE && !pager.isScrollInProgress && active >= 0 && lyrics.isNotEmpty() && !manualLyricSelection) {
             centerLyric(active)
         }
     }
     LaunchedEffect(track.id, pager.currentPage, lyricChromeInteraction, locked) {
-        if (pager.currentPage == 1 && !locked) {
+        if (pager.currentPage == PLAYER_LYRICS_PAGE && !locked) {
             lyricChromeVisible = true
             delay(2_200)
             lyricChromeVisible = false
-        } else if (pager.currentPage == 0) {
+        } else if (pager.currentPage == PLAYER_CONTROLS_PAGE) {
             lyricChromeVisible = true
         }
     }
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .background(Color.Black)
+            .watchSwipeBack(showVolumePanel || pager.currentPage == PLAYER_QUEUE_PAGE, playerEdgeThreshold, playerEdgeWidth,
+                if (showVolumePanel) ({ onVolumePanelChange(false) }) else ({ scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) }; Unit }))
             // Rotary input must sit outside the focus target in the modifier
             // chain; this keeps it active after a control has been tapped.
             .onRotaryScrollEvent { event ->
@@ -1563,8 +1590,19 @@ private fun decodeServerQrImage(value: String) = runCatching {
             centerLyrics -> 8.dp
             else -> 12.dp
         }
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), userScrollEnabled = !locked && !showVolumePanel) { page ->
-            if (page == 1) {
+        WatchPlayerPager(state = pager, modifier = Modifier.fillMaxSize(), enabled = !locked && !showVolumePanel) { page ->
+            if (page == PLAYER_QUEUE_PAGE) {
+                val queue by vm.queue.collectAsStateWithLifecycle()
+                val index by vm.queueIndex.collectAsStateWithLifecycle()
+                val reversed by vm.queueReversed.collectAsStateWithLifecycle()
+                val queueState by vm.state.collectAsStateWithLifecycle()
+                LaunchedEffect(pager.settledPage) { if (pager.settledPage == PLAYER_QUEUE_PAGE && vm.signedIn) vm.loadLibrary() }
+                QueueScreen(queue, index, reversed, queueState, vm,
+                    onPlaySelection = {
+                        if (vm.settings.value.autoOpenPlayer) scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) }
+                    },
+                    onBack = { scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) } })
+            } else if (page == PLAYER_LYRICS_PAGE) {
                 BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                         LazyColumn(
                             Modifier.fillMaxSize()
@@ -1641,7 +1679,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                             renderProgress = karaokeProgress,
                                             wordTimedLine = if (isPlaybackLine) line else null,
                                             playbackPositionMs = if (isPlaybackLine) position + lyricOffset else 0L,
-                                            playing = isPlaybackLine && playing && pager.currentPage == 1,
+                                            playing = isPlaybackLine && playing && pager.currentPage == PLAYER_LYRICS_PAGE,
                                             lowPower = lowPowerPlayer,
                                             centered = centerLyrics,
                                             animationMillis = motionDuration,
@@ -1696,16 +1734,20 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                         modifier = Modifier.size(60.dp), color = playerAccent,
                                         strokeWidth = 2.dp, trackColor = WatchDivider,
                                     ) else CircularProgressIndicator(
-                                        progress = { (position.toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                                        progress = { ((seekPreview?.targetMs ?: position).toFloat() / duration.coerceAtLeast(1L)).coerceIn(0f, 1f) },
                                         modifier = Modifier.size(60.dp), color = playerAccent,
                                         strokeWidth = 2.dp, trackColor = WatchDivider)
-                                    WatchIconButton(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    if (seekPreview != null) Box(
+                                Modifier.size(52.dp).background(playerAccent, CircleShape).clickable { vm.finishCrownSeek() },
+                                contentAlignment = Alignment.Center,
+                            ) { androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides Color.Black) { PlayerSeekTime(lyricTime(seekPreview.targetMs)) } }
+                            else WatchIconButton(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         if (playing) "暂停" else "播放", buttonSize = 52.dp, containerColor = playerAccent, tint = Color.Black,
                                         onClick = { if (playing) vm.pausePlayback() else vm.resumePlayback() })
                                 }
                                 WatchIconButton(Icons.Default.SkipNext, "下一首", buttonSize = 40.dp, onClick = vm::skipNext)
                             }
-                            Text("${lyricTime(position)} / ${lyricTime(duration)}", color = WatchTextSecondary, fontSize = 10.sp)
+                            Text("${lyricTime(seekPreview?.targetMs ?: position)} / ${lyricTime(duration)}", color = WatchTextSecondary, fontSize = 10.sp)
                             PlayerQuickActions(
                                 liked = effectiveLiked,
                                 onLike = {
@@ -1718,7 +1760,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                             selectedLike = target.takeIf { success }
                                         }
                                     }
-                                }, onQueue = openQueue, onVolume = { onVolumePanelChange(true) }, onMore = { showOptionsDialog = true },
+                                }, seekEnabled = seekEnabled, seekAccent = playerAccent, onSeekToggle = { enabled -> seekEnabled = enabled; if (!enabled) vm.finishCrownSeek() }, onVolume = { onVolumePanelChange(true) }, onMore = { showOptionsDialog = true },
                             )
                         }
                     } else {
@@ -1776,18 +1818,19 @@ private fun decodeServerQrImage(value: String) = runCatching {
                             }
                         }
                         val safeDuration = duration.coerceAtLeast(1L)
-                        val safePosition = position.coerceIn(0L, safeDuration)
+                        val safePosition = (seekPreview?.targetMs ?: position).coerceIn(0L, safeDuration)
                         val sliderFraction = (safePosition.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
                         Spacer(Modifier.height(if (compactPlayer) 9.dp else 11.dp))
                         ExpressivePlayerControls(
                             playing = playing,
                             loading = loading,
                             progress = sliderFraction,
+                            seekTime = seekPreview?.targetMs?.let(::lyricTime),
                             accent = playerAccent,
                             animateShape = !lowPowerPlayer,
                             modifier = Modifier.height(if (compactPlayer) 62.dp else 66.dp),
                             onPrevious = vm::skipPrevious,
-                            onPlayPause = { if (playing) vm.pausePlayback() else vm.resumePlayback() },
+                            onPlayPause = { if (seekPreview != null) vm.finishCrownSeek() else if (playing) vm.pausePlayback() else vm.resumePlayback() },
                             onNext = vm::skipNext,
                         )
                         Row(
@@ -1821,7 +1864,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                     }
                                 }
                             },
-                            onQueue = openQueue,
+                            seekEnabled = seekEnabled, seekAccent = playerAccent, onSeekToggle = { enabled -> seekEnabled = enabled; if (!enabled) vm.finishCrownSeek() },
                             onVolume = { onVolumePanelChange(true) },
                             onMore = { showOptionsDialog = true },
                         )
@@ -1831,7 +1874,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
             }
         }
         AnimatedVisibility(
-            visible = loading || pager.currentPage == 0 || (!locked && lyricChromeVisible),
+            visible = pager.currentPage != PLAYER_QUEUE_PAGE && (loading || pager.currentPage == PLAYER_CONTROLS_PAGE || (!locked && lyricChromeVisible)),
             modifier = Modifier.align(Alignment.TopStart),
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(180)),
@@ -1840,13 +1883,13 @@ private fun decodeServerQrImage(value: String) = runCatching {
                 Icons.AutoMirrored.Filled.ArrowBack,
                 "返回",
                 Modifier.padding(start = horizontalControlInset, top = verticalControlInset)
-                    .size(if (pager.currentPage == 1) 28.dp else 30.dp),
+                    .size(if (pager.currentPage == PLAYER_LYRICS_PAGE) 28.dp else 30.dp),
                 containerColor = Color.Transparent,
                 onClick = onBack,
             )
         }
         AnimatedVisibility(
-            visible = pager.currentPage == 1 && !locked && lyricChromeVisible,
+            visible = pager.currentPage == PLAYER_LYRICS_PAGE && !locked && lyricChromeVisible,
             modifier = Modifier.align(Alignment.TopEnd),
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(180)),
@@ -1859,7 +1902,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
             ) { locked = true }
         }
         AnimatedVisibility(
-            visible = pager.currentPage == 0 || (!locked && lyricChromeVisible),
+            visible = pager.currentPage != PLAYER_LYRICS_PAGE || (!locked && lyricChromeVisible),
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(180)),
@@ -1870,7 +1913,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                     Spacer(Modifier.height(4.dp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    repeat(2) { page -> Box(Modifier.size(if (pager.currentPage == page) 6.dp else 4.dp).background(if (pager.currentPage == page) playerAccent else WatchDivider, RoundedCornerShape(50))) }
+                    repeat(3) { page -> Box(Modifier.size(if (pager.currentPage == page) 6.dp else 4.dp).background(if (pager.currentPage == page) playerAccent else WatchDivider, RoundedCornerShape(50))) }
                 }
             }
         }
@@ -1919,7 +1962,9 @@ private fun decodeServerQrImage(value: String) = runCatching {
 @Composable private fun PlayerQuickActions(
     liked: Boolean,
     onLike: () -> Unit,
-    onQueue: () -> Unit,
+    seekEnabled: Boolean,
+    seekAccent: Color,
+    onSeekToggle: (Boolean) -> Unit,
     onVolume: () -> Unit,
     onMore: () -> Unit,
 ) {
@@ -1935,12 +1980,10 @@ private fun decodeServerQrImage(value: String) = runCatching {
             Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlayerQuickAction(
-                Icons.AutoMirrored.Filled.QueueMusic,
-                "播放队列",
-                Modifier.weight(1f),
-                onQueue,
-            )
+            PlayerSeekToggle(seekEnabled, seekAccent, Modifier.weight(1f)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSeekToggle(it)
+            }
             PlayerActionDivider()
             Box(
                 Modifier.weight(1f).fillMaxHeight().clickable {
@@ -2650,7 +2693,7 @@ private fun formatFileSize(bytes: Long): String = when {
     )
 }
 
-@Composable internal fun QueueScreen(queue: List<Track>, currentIndex: Int, reversed: Boolean, state: AppUiState, vm: AppViewModel, onBack: () -> Unit) {
+@Composable internal fun QueueScreen(queue: List<Track>, currentIndex: Int, reversed: Boolean, state: AppUiState, vm: AppViewModel, onPlaySelection: () -> Unit = {}, onBack: () -> Unit) {
     val dimensions = LocalWatchDimensions.current
     var query by remember { mutableStateOf("") }
     var saveDialog by remember { mutableStateOf(false) }
@@ -2776,7 +2819,7 @@ private fun formatFileSize(bytes: Long): String = when {
                                 .clickable {
                                     workingEntries.indexOfFirst { it.stableKey == entry.stableKey }
                                         .takeIf { it >= 0 }
-                                        ?.let(vm::playQueueItem)
+                                        ?.let { vm.playQueueItem(it); onPlaySelection() }
                                 }
                                 .padding(start = 5.dp, end = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,

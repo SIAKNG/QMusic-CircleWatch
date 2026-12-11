@@ -159,9 +159,9 @@ class ShowcaseActivity : ComponentActivity() {
             "downloads" -> DownloadScreen(downloads, vm, back)
             "player", "lyrics", "player-menu" -> PlayerScreen(tracks.first(), state.lyrics, vm,
                 "sequential", "normal", true, true, 0, "soft", "left", false, true, "standard", "standard", false,
-                state.profile, true, playlists, false, openQueue = { nav.navigate("queue") }, onBack = back,
+                state.profile, true, playlists, false, onBack = back,
                 initialPage = if (scene == "lyrics") 1 else 0)
-            "queue" -> QueueScreen(tracks, 0, false, state, vm, back)
+            "queue" -> QueueScreen(tracks, 0, false, state, vm, onBack = back)
             "settings" -> SettingsCenter(nav, back)
             "settings/display" -> DisplaySettingsScreen(vm, "compact", "normal", true, true, 0, "soft", "left", true, false, back)
             "settings/playback" -> PlaybackSettingsScreen(vm, "standard", state.profile, true, false, true, "sequential", 0, true, true, 30, back)

@@ -144,6 +144,21 @@ internal fun nextQueueIndex(size: Int, current: Int, delta: Int, mode: String, e
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = application as QMusicApplication
+    private val crownSeeker = com.ronan.qmusicwatch.playback.CrownSeekController(
+        viewModelScope,
+        snapshot = {
+            val id = graph.playback.currentMediaId()
+            val (playing, position, duration) = graph.playback.snapshot(id)
+            com.ronan.qmusicwatch.playback.SeekPlayback(id, position, duration, playing, graph.playback.playWhenReady(), graph.playback.pauseGeneration)
+        },
+        pause = graph.playback::pause,
+        seek = { position -> graph.playback.seek(position); persistSnapshot(position) },
+        resume = graph.playback::resume,
+    )
+    internal val crownSeekPreview get() = crownSeeker.preview
+    internal fun offerCrownSeek(trackId: String, pixels: Float, timeMs: Long) = crownSeeker.offer(trackId, pixels, timeMs)
+    internal fun finishCrownSeek() = crownSeeker.finish()
+    internal fun observeCrownSeek(trackId: String, playing: Boolean) = crownSeeker.observePlayback(trackId, playing)
     private val _state = MutableStateFlow(AppUiState())
     val state = _state.asStateFlow()
     val playbackLoading = combine(state.map { it.playbackLoading }, graph.playback.buffering) { resolving, buffering ->
@@ -999,6 +1014,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         resumePositionMs: Long = 0L,
         skipping: Boolean = false,
     ) {
+        crownSeeker.cancel()
         clearServiceRecovery()
         qualitySwitchJob?.cancel(); qualitySwitchJob = null
         playJob?.cancel()
@@ -1418,8 +1434,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun playbackDuration() = graph.playback.duration()
     fun isPlaying() = graph.playback.isPlaying()
     fun playbackSnapshot(trackId: String) = graph.playback.snapshot(trackId)
-    fun pausePlayback() { graph.playback.pause(); persistSnapshot() }
+    fun pausePlayback() { crownSeeker.cancel(); graph.playback.pause(); persistSnapshot() }
     fun resumePlayback() {
+        crownSeeker.finish(); crownSeeker.cancel()
         if (_state.value.playbackLoading) return
         if (graph.playback.duration() == 0L) {
             _state.value.currentTrack?.let { track ->
@@ -1432,7 +1449,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             graph.playback.resume()
         }
     }
-    fun seek(position: Long) = graph.playback.seek(position)
+    fun seek(position: Long) { crownSeeker.cancel(); graph.playback.seek(position) }
     fun adjustVolume(direction: Int): Boolean = graph.playback.adjustVolume(direction)
     fun setMediaVolume(level: Int) { graph.playback.setMediaVolume(level) }
     fun refreshDeviceVolume() = graph.playback.refreshDeviceVolume()
@@ -1489,6 +1506,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     override fun onCleared() {
+        crownSeeker.finish()
         clearServiceRecovery()
         graph.playback.onError = null
         graph.playback.onMediaItemChanged = null

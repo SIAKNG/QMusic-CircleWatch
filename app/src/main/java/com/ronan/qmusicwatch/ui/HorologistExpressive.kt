@@ -88,6 +88,7 @@ import kotlin.math.roundToInt
 fun ExpressivePlayerControls(
     playing: Boolean,
     loading: Boolean = false,
+    seekTime: String? = null,
     progress: Float,
     accent: Color,
     animateShape: Boolean = true,
@@ -135,6 +136,7 @@ fun ExpressivePlayerControls(
         ExpressivePlayPauseButton(
             playing = playing,
             loading = loading,
+            seekTime = seekTime,
             progress = progress,
             accent = accent,
             animateShape = animateShape,
@@ -189,6 +191,7 @@ private fun ExpressiveMediaButton(
 private fun ExpressivePlayPauseButton(
     playing: Boolean,
     loading: Boolean,
+    seekTime: String?,
     progress: Float,
     accent: Color,
     animateShape: Boolean,
@@ -246,7 +249,7 @@ private fun ExpressivePlayPauseButton(
             contentColor = Color(0xFF24143C),
         ) {
             Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = -rotation.value * 360f }, contentAlignment = Alignment.Center) {
-                Icon(
+                if (seekTime != null) PlayerSeekTime(seekTime) else Icon(
                     if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (playing) "暂停" else "播放",
                     Modifier.size(27.dp),
