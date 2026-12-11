@@ -27,6 +27,8 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.stopScroll
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -1377,6 +1379,17 @@ private fun decodeServerQrImage(value: String) = runCatching {
     val crownPreview by vm.crownSeekPreview.collectAsStateWithLifecycle()
     val seekPreview = crownPreview?.takeIf { it.trackId == track.id }
     var seekEnabled by rememberSaveable { mutableStateOf(false) }
+    var seekHintVisible by remember { mutableStateOf(false) }
+    var seekHintVersion by remember { mutableIntStateOf(0) }
+    val toggleSeekMode: (Boolean) -> Unit = { enabled ->
+        seekEnabled = enabled
+        if (!enabled) vm.finishCrownSeek()
+        seekHintVisible = true
+        seekHintVersion++
+    }
+    LaunchedEffect(seekHintVersion) {
+        if (seekHintVersion > 0) { delay(2_000); seekHintVisible = false }
+    }
     var position by remember(track.id) { mutableLongStateOf(0L) }
     var duration by remember(track.id) { mutableLongStateOf(0L) }
     var playing by remember(track.id) { mutableStateOf(false) }
@@ -1637,9 +1650,16 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                 val karaokeProgress = if (isPlaybackLine) lyricRenderProgress(line, position + lyricOffset) else null
                                 val seek = {
                                     if (line.timeMs >= 0) {
-                                        lyricHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        manualLyricSelection = false
-                                        vm.seek((line.timeMs - lyricOffset).coerceAtLeast(0))
+                                        lyricHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        lyricCrown.clear()
+                                        revealLyricChrome()
+                                        val target = (line.timeMs - lyricOffset).coerceAtLeast(0)
+                                        scope.launch {
+                                            listState.stopScroll(MutatePriority.PreventUserInput)
+                                            manualLyricSelection = false
+                                            position = target
+                                            vm.seekLyricAndPlay(track.id, target)
+                                        }
                                     }
                                 }
                                 val showTime = hasTimeline && line.timeMs >= 0 && manualLyricSelection && isFocused
@@ -1647,7 +1667,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                     Modifier.fillMaxWidth()
                                         .then(
                                             if (line.timeMs >= 0) Modifier.combinedClickable(
-                                                onClick = revealLyricChrome,
+                                                onClick = seek,
                                                 onLongClick = seek,
                                             ) else Modifier.clickable(onClick = revealLyricChrome),
                                         )
@@ -1760,7 +1780,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                             selectedLike = target.takeIf { success }
                                         }
                                     }
-                                }, seekEnabled = seekEnabled, seekAccent = playerAccent, onSeekToggle = { enabled -> seekEnabled = enabled; if (!enabled) vm.finishCrownSeek() }, onVolume = { onVolumePanelChange(true) }, onMore = { showOptionsDialog = true },
+                                }, seekEnabled = seekEnabled, seekAccent = playerAccent, onSeekToggle = toggleSeekMode, onVolume = { onVolumePanelChange(true) }, onMore = { showOptionsDialog = true },
                             )
                         }
                     } else {
@@ -1864,7 +1884,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                     }
                                 }
                             },
-                            seekEnabled = seekEnabled, seekAccent = playerAccent, onSeekToggle = { enabled -> seekEnabled = enabled; if (!enabled) vm.finishCrownSeek() },
+                            seekEnabled = seekEnabled, seekAccent = playerAccent, onSeekToggle = toggleSeekMode,
                             onVolume = { onVolumePanelChange(true) },
                             onMore = { showOptionsDialog = true },
                         )
@@ -1917,6 +1937,11 @@ private fun decodeServerQrImage(value: String) = runCatching {
                 }
             }
         }
+        PlayerSeekModeHint(
+            visible = seekHintVisible && pager.currentPage == PLAYER_CONTROLS_PAGE && !showVolumePanel,
+            enabled = seekEnabled,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
+        )
         if (locked) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures {} })
             WatchIconButton(

@@ -29,25 +29,23 @@ internal fun rotaryVolumeDirection(delta: Float): Int? = when {
 /** Volume changes in detents, so a brief opposite pulse must not reverse a burst. */
 internal class CrownVolumeSteps {
     private var direction = 0
-    private var lastInputAt = 0L
     private var lastStepAt: Long? = null
     private var reverseStartedAt: Long? = null
 
     fun accept(next: Int, now: Long): Boolean {
         if (next != -1 && next != 1) return false
-        if (next != direction && direction != 0 && now - lastInputAt < 180L) {
+        val elapsed = lastStepAt?.let { now - it }
+        if (elapsed != null && elapsed < 0) return false
+        val reversing = direction != 0 && next != direction
+        if (reversing && elapsed != null && elapsed < 180L) {
             val started = reverseStartedAt
-            if (started == null) {
-                reverseStartedAt = now
-                return false
-            }
-            if (now - started < 35L) return false
+            if (started == null) { reverseStartedAt = now; return false }
+            if (now - started < 50L || elapsed < 120L) return false
+        } else if (!reversing) {
+            reverseStartedAt = null
+            if (elapsed != null && elapsed < 260L) return false
         }
-        direction = next
-        lastInputAt = now
-        reverseStartedAt = null
-        if (lastStepAt?.let { now - it < 110L } == true) return false
-        lastStepAt = now
+        direction = next; lastStepAt = now; reverseStartedAt = null
         return true
     }
 }

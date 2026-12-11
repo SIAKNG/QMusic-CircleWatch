@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal const val CROWN_SEEK_STEP_MS = 5_000L
+internal const val CROWN_SEEK_STEP_MS = 3_000L
 internal const val CROWN_SEEK_IDLE_MS = 2_000L
 
 internal data class SeekPlayback(
@@ -29,23 +29,21 @@ internal class CrownSeekSteps {
     fun offer(pixels: Float, now: Long): Int {
         if (!pixels.isFinite() || abs(pixels) < 5f) return 0
         val elapsed = acceptedAt?.let { now - it }
-        if (elapsed != null && elapsed < 24L) return 0
+        if (elapsed != null && elapsed < 0L) return 0
         val next = if (pixels > 0) 1 else -1
         val reversing = direction != 0 && next != direction
-        if (reversing && elapsed != null && elapsed < 140L) {
+        if (reversing && elapsed != null && elapsed < 180L) {
             val started = reverseAt
             if (started == null) { reverseAt = now; return 0 }
-            if (now - started < 24L) return 0
-        } else if (!reversing) reverseAt = null
-        val speed = when {
-            reversing || elapsed == null || elapsed > 160L -> 1
-            elapsed <= 55L -> 3
-            elapsed <= 100L -> 2
-            else -> 1
+            if (now - started < 60L || elapsed < 120L) return 0
+        } else if (!reversing) {
+            reverseAt = null
+            // One fine step per accepted detent; never multiply a fast packet.
+            // Higher cadence still seeks faster, capped at about 14 seconds/s.
+            if (elapsed != null && elapsed < 220L) return 0
         }
-        val magnitude = (abs(pixels) / 48f).toInt().coerceIn(1, 4)
         direction = next; acceptedAt = now; reverseAt = null
-        return next * maxOf(speed, magnitude)
+        return next
     }
 
     fun clear() { direction = 0; acceptedAt = null; reverseAt = null }

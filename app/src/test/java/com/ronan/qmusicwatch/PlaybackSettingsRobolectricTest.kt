@@ -333,4 +333,24 @@ class PlaybackSettingsRobolectricTest {
         assertEquals(id, work().id)
         assertEquals(NetworkType.CONNECTED, work().constraints.requiredNetworkType)
     }
+    @Test fun tappingATimedLyricReloadsFromItsPositionAndIgnoresAnOldSong() = runBlocking {
+        val vm = viewModel()
+        vm.requestPlay(track, allowSpeaker = true)
+        awaitCondition { vm.state.value.currentTrack?.id == track.id }
+        val before = streamRequests.size
+        vm.seekLyricAndPlay(track.id, 35_000L)
+        val codec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        awaitCondition {
+            streamRequests.size > before && app.playback.buffering.value && runCatching {
+                codec.decodeFromString(com.ronan.qmusicwatch.model.PlaybackSnapshot.serializer(), app.settings.playbackSnapshot.first()).positionMs == 35_000L
+            }.getOrDefault(false)
+        }
+        assertEquals(track.id, vm.state.value.currentTrack?.id)
+        assertTrue(app.playback.buffering.value)
+        val count = streamRequests.size
+        vm.seekLyricAndPlay("stale-other-song", 60_000L)
+        delay(40)
+        assertEquals(count, streamRequests.size)
+    }
+
 }

@@ -6,19 +6,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CrownSeekTest {
-    @Test fun detentsUseFiveSecondMultiplesAndAccelerateWithCadence() {
+    @Test fun detentsUseThreeSecondsAndCapFastCadence() {
         val slow = CrownSeekSteps()
         assertEquals(1, slow.offer(24f, 0))
         assertEquals(1, slow.offer(24f, 400))
         assertEquals(1, slow.offer(24f, 800))
         val fast = CrownSeekSteps()
         assertEquals(1, fast.offer(24f, 0))
-        assertEquals(3, fast.offer(24f, 30))
-        assertEquals(3, fast.offer(24f, 60))
+        assertEquals(0, fast.offer(24f, 30))
+        assertEquals(0, fast.offer(24f, 60))
+        assertEquals(1, fast.offer(24f, 220))
+        assertEquals(0, fast.offer(300f, 240))
+        assertEquals(1, fast.offer(300f, 440))
         assertEquals(0, fast.offer(Float.NaN, 70))
         assertEquals(0, fast.offer(1f, 90))
         assertEquals(1, fast.offer(24f, 1000))
-        assertEquals(5000L, CROWN_SEEK_STEP_MS)
+        assertEquals(3000L, CROWN_SEEK_STEP_MS)
         assertEquals(2000L, CROWN_SEEK_IDLE_MS)
     }
 
@@ -26,10 +29,11 @@ class CrownSeekTest {
         val steps = CrownSeekSteps()
         assertEquals(1, steps.offer(24f, 0))
         assertEquals(0, steps.offer(-24f, 40))
-        assertEquals(2, steps.offer(24f, 70))
+        assertEquals(0, steps.offer(24f, 70))
         assertEquals(0, steps.offer(-24f, 100))
-        assertEquals(-1, steps.offer(-24f, 130))
-        assertEquals(-3, steps.offer(-24f, 160))
+        assertEquals(-1, steps.offer(-24f, 160))
+        assertEquals(0, steps.offer(-24f, 190))
+        assertEquals(-1, steps.offer(-24f, 380))
     }
 
     private class Engine {
@@ -46,15 +50,15 @@ class CrownSeekTest {
     @Test fun rotationPausesOnceAndOnlyCommitsAfterTheLastIdleWindow() = runBlocking {
         val engine = Engine(); val controller = engine.controller(this)
         assertTrue(controller.offer("a", 24f, 0))
-        assertEquals(15_000L, controller.preview.value!!.targetMs)
+        assertEquals(13_000L, controller.preview.value!!.targetMs)
         assertFalse(engine.playing); assertEquals(1, engine.pauses)
         delay(40)
         controller.offer("a", 24f, 400)
         delay(40)
         assertTrue(engine.seeks.isEmpty())
-        assertEquals(20_000L, controller.preview.value!!.targetMs)
+        assertEquals(16_000L, controller.preview.value!!.targetMs)
         withTimeout(1500) { while (engine.seeks.isEmpty()) delay(5) }
-        assertEquals(listOf(20_000L), engine.seeks)
+        assertEquals(listOf(16_000L), engine.seeks)
         assertEquals(1, engine.resumes)
         assertTrue(controller.preview.value!!.committing)
         controller.observePlayback("a", false)
@@ -100,7 +104,7 @@ class CrownSeekTest {
         assertFalse(engine.ready); assertEquals(2, engine.pauses)
         assertFalse(controller.preview.value!!.committing)
         controller.finish()
-        assertEquals(listOf(15_000L, 20_000L), engine.seeks)
+        assertEquals(listOf(13_000L, 16_000L), engine.seeks)
         assertEquals(2, engine.resumes)
         controller.observePlayback("a", true)
     }
@@ -112,6 +116,14 @@ class CrownSeekTest {
         assertEquals(0, engine.resumes)
         assertTrue(engine.seeks.isEmpty())
         assertNull(controller.preview.value)
+    }
+
+    @Test fun densePacketsCannotSkipAnEntireSongInAFewTurns() = runBlocking {
+        val engine = Engine(); val controller = engine.controller(this)
+        for (t in 0L..1000L step 10L) controller.offer("a", 500f, t)
+        assertEquals(25_000L, controller.preview.value!!.targetMs)
+        assertTrue(engine.seeks.isEmpty())
+        controller.cancel()
     }
 
 }

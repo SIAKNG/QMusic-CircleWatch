@@ -1450,6 +1450,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun seek(position: Long) { crownSeeker.cancel(); graph.playback.seek(position) }
+    internal fun seekLyricAndPlay(trackId: String, position: Long) {
+        val track = _state.value.currentTrack?.takeIf { it.id == trackId } ?: return
+        if (_state.value.pendingPlaybackTrack?.id?.let { it != trackId } == true) return
+        crownSeeker.cancel()
+        val target = position.coerceAtLeast(0L)
+        if (graph.playback.currentMediaId() == trackId && graph.playback.duration() > 0L) {
+            val bounded = target.coerceAtMost(graph.playback.duration())
+            graph.playback.seek(bounded)
+            graph.playback.resume()
+            persistSnapshot(bounded)
+        } else {
+            playTrack(track, allowSpeaker = true, forceFreshStream = true, resumePositionMs = target)
+        }
+    }
     fun adjustVolume(direction: Int): Boolean = graph.playback.adjustVolume(direction)
     fun setMediaVolume(level: Int) { graph.playback.setMediaVolume(level) }
     fun refreshDeviceVolume() = graph.playback.refreshDeviceVolume()

@@ -36,9 +36,11 @@ class RotaryInputTest {
             val steps = CrownVolumeSteps()
             assertTrue(steps.accept(direction, 0))
             assertFalse(steps.accept(-direction, 120))
-            assertTrue(steps.accept(direction, 140))
-            assertFalse(steps.accept(-direction, 255))
-            assertTrue(steps.accept(direction, 270))
+            assertFalse(steps.accept(direction, 140))
+            assertTrue(steps.accept(direction, 260))
+            assertFalse(steps.accept(-direction, 380))
+            assertFalse(steps.accept(direction, 400))
+            assertTrue(steps.accept(direction, 520))
         }
     }
 
@@ -48,8 +50,8 @@ class RotaryInputTest {
         assertFalse(steps.accept(1, 20))
         assertFalse(steps.accept(-1, 80))
         assertFalse(steps.accept(-1, 85))
-        assertTrue(steps.accept(-1, 120))
-        assertTrue(steps.accept(1, 350))
+        assertTrue(steps.accept(-1, 140))
+        assertTrue(steps.accept(1, 400))
     }
 
     @Test fun volumeStateReportsAClampedPercentage() {
@@ -58,4 +60,10 @@ class RotaryInputTest {
         assertEquals(100, DeviceVolumeState(20, 10).percent)
         assertNull(DeviceVolumeState(1, 0).percent)
     }
+    @Test fun continuousVolumeTurningRemainsInSingleSystemStepsAtAGentleRate() {
+        val steps = CrownVolumeSteps()
+        val accepted = (0L..1000L step 10L).count { steps.accept(1, it) }
+        assertEquals(4, accepted)
+    }
+
 }

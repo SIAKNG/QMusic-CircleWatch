@@ -67,4 +67,17 @@ class PlayerSeekingComposeTest {
         compose.onNodeWithContentDescription("播放").assertExists()
         compose.onNodeWithTag("crown-seek-toggle").performClick().assertIsOff()
     }
+    @Test fun capsuleHintClearlyReportsBothToggleStates() {
+        var enabled by mutableStateOf(true)
+        compose.setContent {
+            QMusicWatchTheme(uiSize = "standard", pureBlack = true) {
+                PlayerSeekModeHint(true, enabled)
+            }
+        }
+        compose.onNodeWithText("快进快退功能已开启").assertIsDisplayed()
+        compose.runOnIdle { enabled = false }
+        compose.onNodeWithText("快进快退功能已关闭").assertIsDisplayed()
+        compose.onNodeWithText("快进快退功能已开启").assertDoesNotExist()
+    }
+
 }

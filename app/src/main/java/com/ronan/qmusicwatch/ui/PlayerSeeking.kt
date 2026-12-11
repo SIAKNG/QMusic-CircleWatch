@@ -4,12 +4,20 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerScope
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,4 +67,16 @@ internal const val PLAYER_LYRICS_PAGE = 2
     Text(text, modifier = Modifier.testTag("player-seek-time"),
         fontSize = if (text.length > 5) 10.sp else 12.sp, fontWeight = FontWeight.SemiBold,
         maxLines = 1, softWrap = false)
+}
+
+internal fun crownSeekModeHint(enabled: Boolean): String =
+    if (enabled) "快进快退功能已开启" else "快进快退功能已关闭"
+
+@Composable internal fun PlayerSeekModeHint(visible: Boolean, enabled: Boolean, modifier: Modifier = Modifier) {
+    AnimatedVisibility(visible, modifier, enter = fadeIn(tween(110)), exit = fadeOut(tween(130))) {
+        Surface(shape = CircleShape, color = WatchSurfaceRaised, contentColor = WatchTextPrimary) {
+            Text(crownSeekModeHint(enabled), Modifier.widthIn(max = 176.dp).padding(horizontal = 10.dp, vertical = 5.dp),
+                fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        }
+    }
 }
