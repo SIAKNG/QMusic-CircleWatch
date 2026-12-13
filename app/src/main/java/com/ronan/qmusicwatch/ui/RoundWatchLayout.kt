@@ -172,6 +172,7 @@ fun WatchLazyColumn(
     onPinnedBack: (() -> Unit)? = null,
     pinnedAction: (@Composable () -> Unit)? = null,
     touchScrollHaptics: Boolean = false,
+    requestCrownFocus: Boolean = true,
     content: LazyListScope.() -> Unit,
 ) {
     val dimensions = LocalWatchDimensions.current
@@ -250,7 +251,7 @@ fun WatchLazyColumn(
         top = maxOf(contentPadding.calculateTopPadding(), config.screenHeightDp.dp * .15f),
         bottom = maxOf(contentPadding.calculateBottomPadding(), config.screenHeightDp.dp * .34f),
     ) else contentPadding
-    LaunchedEffect(round) { if (round) focus.requestFocus() }
+    LaunchedEffect(round, requestCrownFocus) { if (round && requestCrownFocus) focus.requestFocus() }
     val showPinned by remember(state, pinnedTitle, density) {
         derivedStateOf {
             pinnedTitle != null && (state.firstVisibleItemIndex > 0 ||

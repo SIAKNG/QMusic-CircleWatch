@@ -22,6 +22,14 @@ data class DownloadEntity(
 @Dao interface RecentDao {
     @Query("SELECT * FROM recent WHERE ownerAccountId = :owner ORDER BY playedAt DESC LIMIT 100") suspend fun all(owner: String): List<RecentEntity>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(item: RecentEntity)
+    @Query("DELETE FROM recent WHERE ownerAccountId = :owner AND trackId NOT IN (SELECT trackId FROM recent WHERE ownerAccountId = :owner ORDER BY playedAt DESC, trackId LIMIT 100)")
+    suspend fun trim(owner: String)
+
+    @Transaction
+    suspend fun record(item: RecentEntity) {
+        upsert(item)
+        trim(item.ownerAccountId)
+    }
 }
 
 @Dao interface DownloadDao {

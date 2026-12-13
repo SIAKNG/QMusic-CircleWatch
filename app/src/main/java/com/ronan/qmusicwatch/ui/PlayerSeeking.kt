@@ -11,6 +11,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerScope
 import androidx.compose.foundation.pager.PagerState
@@ -19,12 +22,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -32,6 +39,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 internal const val PLAYER_QUEUE_PAGE = 0
 internal const val PLAYER_CONTROLS_PAGE = 1
@@ -43,7 +52,45 @@ internal const val PLAYER_LYRICS_PAGE = 2
 @Composable internal fun WatchPlayerPager(
     state: PagerState, enabled: Boolean, modifier: Modifier = Modifier,
     content: @Composable PagerScope.(Int) -> Unit,
-) = HorizontalPager(state = state, modifier = modifier.testTag("player-pages"), userScrollEnabled = enabled, pageContent = content)
+) {
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 28.dp.toPx() }
+    HorizontalPager(
+        state = state,
+        modifier = modifier.testTag("player-pages").pointerInput(state, enabled, threshold) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val origin = state.settledPage
+                var horizontal = false
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    val dx = change.position.x - down.position.x
+                    val dy = change.position.y - down.position.y
+                    if (!horizontal && maxOf(abs(dx), abs(dy)) > viewConfiguration.touchSlop) {
+                        if (abs(dx) <= abs(dy)) break
+                        horizontal = true
+                    }
+                    if (horizontal) change.consume()
+                    if (!change.pressed) {
+                        if (horizontal && abs(dx) >= threshold) {
+                            val step = if (dx > 0f) -1 else 1
+                            val target = (origin + step).coerceIn(0, state.pageCount - 1)
+                            if (target != origin && state.settledPage == origin) {
+                                scope.launch {
+                                    state.animateScrollToPage(target, animationSpec = tween(170, easing = FastOutSlowInEasing))
+                                }
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        },
+        userScrollEnabled = false,
+        pageContent = content,
+    )
+}
 
 /** Outline/fill states, like the favorite toggle, without duplicating its heart symbol. */
 @Composable internal fun PlayerSeekToggle(

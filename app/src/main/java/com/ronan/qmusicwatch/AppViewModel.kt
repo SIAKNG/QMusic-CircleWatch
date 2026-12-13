@@ -4,12 +4,17 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ronan.qmusicwatch.data.RecentEntity
+import com.ronan.qmusicwatch.data.DownloadEntity
 import com.ronan.qmusicwatch.data.mergeRecent
 import com.ronan.qmusicwatch.data.AppLog
 import com.ronan.qmusicwatch.data.SettingsSnapshot
 import com.ronan.qmusicwatch.data.redactDiagnosticMessage
 import com.ronan.qmusicwatch.download.cachedArtworkFile
 import com.ronan.qmusicwatch.download.cachedLyricsFile
+import com.ronan.qmusicwatch.download.cachedTrack
+import com.ronan.qmusicwatch.download.LYRIC_CACHE_MAX_AGE_MS
+import com.ronan.qmusicwatch.download.MAX_CACHED_LYRICS_BYTES
+import com.ronan.qmusicwatch.download.trimTemporaryLyrics
 import com.ronan.qmusicwatch.lyrics.LrcParser
 import com.ronan.qmusicwatch.lyrics.LyricLine
 import com.ronan.qmusicwatch.lyrics.LyricRequestCoordinator
@@ -175,6 +180,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, AppChromeUiState())
     val downloads = graph.downloads.downloads.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    internal val sessionLoaded = state.map { it.sessionLoaded }.distinctUntilChanged()
     /** One root subscription prevents a cascade of DataStore-driven recompositions. */
     val settings = graph.settings.snapshot.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsSnapshot())
     // Compatibility accessors used by business logic must stay current even
@@ -215,6 +221,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val queueReversed = _queueReversed.asStateFlow()
     val sleepRemaining = graph.playback.sleepRemaining
     private var pendingQueue: List<Track>? = null
+    private var pendingLocalOnly = false
     private var restoredPlayback: PlaybackSnapshot? = null
     private var lastStreamUrl = ""
     private var lastStreamExpiresAt = 0L
@@ -1006,6 +1013,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun requestPlay(track: Track, allowSpeaker: Boolean = false, sourceQueue: List<Track>? = null) =
         playTrack(track, allowSpeaker, sourceQueue)
 
+    fun playCachedTrack(item: DownloadEntity, queue: List<Track>) {
+        if (item.ownerAccountId != accountId || item.status != "complete") return
+        playTrack(item.cachedTrack(), sourceQueue = queue, localOnly = true)
+    }
+
     private fun playTrack(
         track: Track,
         allowSpeaker: Boolean = false,
@@ -1013,6 +1025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         forceFreshStream: Boolean = false,
         resumePositionMs: Long = 0L,
         skipping: Boolean = false,
+        localOnly: Boolean = false,
     ) {
         crownSeeker.cancel()
         clearServiceRecovery()
@@ -1022,7 +1035,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         playJob = viewModelScope.launch {
             sessionReady.await()
             _state.update { it.copy(playbackLoading = true, pendingPlaybackTrack = null, message = null) }
-            if (!track.playable && !track.requiresVip) return@launch failPlayback(IllegalStateException("这首歌曲当前不可播放"))
             // Read the persisted snapshot for this play request. The previous
             // lazy compatibility flow could remain at its default `true`, causing
             // the warning to appear after the user had disabled it in Settings.
@@ -1031,39 +1043,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val playbackSettings = graph.settings.snapshot.first()
             if (playbackSettings.headphoneWarning && !allowSpeaker && !com.ronan.qmusicwatch.playback.hasPrivateAudioOutput(getApplication())) {
                 pendingQueue = sourceQueue
+                pendingLocalOnly = localOnly
                 _state.update { it.copy(pendingSpeakerTrack = track, playbackLoading = false) }; return@launch
             }
             val owner = accountId ?: return@launch failPlayback(IllegalStateException("请先登录后播放"))
             val requestedQuality = playbackSettings.quality
-            graph.playback.stopForTrackChange()
-            _state.update { it.copy(pendingPlaybackTrack = track, playEvent = System.nanoTime()) }
             runCatching {
-                val local = graph.db.downloads().find(track.id, owner)?.takeIf { it.status == "complete" && File(it.filePath).exists() }
+                val local = graph.downloads.playable(track.id, owner)
+                if (local == null && localOnly) {
+                    _state.update { it.copy(playbackLoading = false, message = "歌曲缓存缺失，请联网后重新缓存") }
+                    return@launch
+                }
+                if (local == null && !track.playable && !track.requiresVip) error("这首歌曲当前不可播放")
                 if (local == null && !featureEnabled("stream")) error(featureMessage("stream").ifBlank { "在线播放暂时维护，仍可播放已缓存歌曲" })
+                graph.playback.stopForTrackChange()
+                _state.update { it.copy(pendingPlaybackTrack = track, playEvent = System.nanoTime()) }
                 val stream = if (local == null) {
                     graph.api.playbackStream(track, requestedQuality, refresh = forceFreshStream)
                 } else null
                 val uri = local?.let { android.net.Uri.fromFile(File(it.filePath)).toString() } ?: stream!!.url
-                val cover = local?.let { cachedArtworkFile(it.filePath).takeIf(File::exists) }
+                val cover = local?.let { withContext(Dispatchers.IO) { cachedArtworkFile(it.filePath).takeIf(File::isFile) } }
                 val resolvedTrack = cover?.let { track.copy(artworkUrl = android.net.Uri.fromFile(it).toString()) } ?: track
                 val issuedExpiresAt = stream?.expiresAt ?: Long.MAX_VALUE
                 val issuedQuality = stream?.quality ?: local?.quality ?: requestedQuality
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val source = sourceQueue?.takeIf(List<Track>::isNotEmpty)
-                val queue = source?.distinctBy(Track::id) ?: _queue.value
-                val nextQueue = if (queue.any { it.id == track.id }) queue else queue + track
+                val currentQueue = _queue.value
                 val reversed = source == null && _queueReversed.value
                 val startPosition = resumePositionMs.coerceAtLeast(0L)
+                val nextQueue = withContext(Dispatchers.Default) {
+                    val queue = source?.distinctBy(Track::id) ?: currentQueue
+                    if (queue.any { it.id == track.id }) queue else queue + track
+                }
                 playbackSnapshotMutex.withLock {
                     // Save the exact item and start position before prepare can trigger recovery.
-                    graph.settings.setPlaybackSnapshot(json.encodeToString(
-                        PlaybackSnapshot(resolvedTrack, nextQueue, startPosition, reversed, uri, issuedExpiresAt, issuedQuality, owner),
-                    ))
+                    val snapshot = withContext(Dispatchers.Default) {
+                        json.encodeToString(PlaybackSnapshot(resolvedTrack, nextQueue, startPosition, reversed, uri, issuedExpiresAt, issuedQuality, owner))
+                    }
+                    graph.settings.setPlaybackSnapshot(snapshot)
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     _queue.value = nextQueue
                     _queueReversed.value = reversed
                     _queueIndex.value = nextQueue.indexOfFirst { it.id == track.id }
                     pendingQueue = null
+                    pendingLocalOnly = false
                     restoredPlayback = null
                     lastStreamUrl = uri
                     lastStreamExpiresAt = issuedExpiresAt
@@ -1084,18 +1107,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         resolvedTrack.artworkUrl, startPositionMs = startPosition, playWhenReady = true)
                 }
                 ensureLyrics()
-                graph.db.recent().upsert(RecentEntity(track.id, owner, track.title, track.artists.joinToString(" / "), track.album, track.artworkUrl, System.currentTimeMillis()))
+                graph.db.recent().record(RecentEntity(track.id, owner, track.title, track.artists.joinToString(" / "), track.album, track.artworkUrl, System.currentTimeMillis()))
             }.onFailure { error -> if (error !is CancellationException) failPlayback(error) }
         }
     }
     fun continueOnSpeaker() {
         val track = _state.value.pendingSpeakerTrack ?: return
         val queue = pendingQueue
+        val localOnly = pendingLocalOnly
         dismissSpeakerPrompt()
-        requestPlay(track, true, queue)
+        playTrack(track, allowSpeaker = true, sourceQueue = queue, localOnly = localOnly)
     }
     fun dismissSpeakerPrompt() {
         pendingQueue = null
+        pendingLocalOnly = false
         _state.update { it.copy(pendingSpeakerTrack = null) }
     }
     fun ensureLyrics(force: Boolean = false) {
@@ -1106,18 +1131,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadLyricsForRequest(key: LyricRequestKey, fresh: Boolean): List<LyricLine> = withContext(Dispatchers.IO) {
         if (accountId != key.owner || sessionGeneration != key.sessionGeneration) throw CancellationException()
-        val local = graph.db.downloads().find(key.trackId, key.owner)
-            ?.takeIf { it.status == "complete" && File(it.filePath).exists() }
+        val local = graph.downloads.playable(key.trackId, key.owner)
         val sidecar = local?.filePath?.let(::cachedLyricsFile)
         val folder = File(graph.cacheDir, "lyrics").apply { mkdirs() }
         val name = java.security.MessageDigest.getInstance("SHA-256")
             .digest("${key.owner}:${key.trackId}".toByteArray()).joinToString("") { "%02x".format(it) }
         val cache = File(folder, "$name.json")
-        fun read(file: File?): LyricsData? = file?.takeIf(File::exists)?.let {
+        fun read(file: File?): LyricsData? = file?.takeIf { it.isFile && it.length() <= MAX_CACHED_LYRICS_BYTES }?.let {
             runCatching { json.decodeFromString<LyricsData>(it.readText()) }.getOrNull()
         }
         fun parse(data: LyricsData) = LrcParser.parse(data.original, data.translation, data.wordSync)
-        val cached = read(sidecar) ?: if (!fresh && System.currentTimeMillis() - cache.lastModified() < 7 * 86_400_000L) read(cache) else null
+        val cached = read(sidecar) ?: if (!fresh && System.currentTimeMillis() - cache.lastModified() < LYRIC_CACHE_MAX_AGE_MS) read(cache) else null
         cached?.let { parse(it).takeIf(List<LyricLine>::isNotEmpty)?.let { lines -> return@withContext lines } }
         if (!featureEnabled("lyrics")) return@withContext emptyList()
         val data = graph.api.lyrics(key.trackId)
@@ -1127,10 +1151,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val encoded = json.encodeToString(data)
             // Cache failures must not hide lyrics that have already loaded successfully.
             runCatching {
-                cache.writeText(encoded)
-                sidecar?.writeText(encoded)
-                folder.listFiles()?.filter { it.extension == "json" }?.sortedByDescending(File::lastModified)
-                    ?.drop(16)?.forEach(File::delete)
+                if (encoded.toByteArray().size <= MAX_CACHED_LYRICS_BYTES) {
+                    cache.writeText(encoded)
+                    sidecar?.writeText(encoded)
+                    trimTemporaryLyrics(folder)
+                }
             }
         }
         AppLog.write("LYRICS", "loaded lines=${lines.size} wordTimedLines=${lines.count { com.ronan.qmusicwatch.lyrics.hasWordTiming(it) }}")
@@ -1467,7 +1492,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun adjustVolume(direction: Int): Boolean = graph.playback.adjustVolume(direction)
     fun setMediaVolume(level: Int) { graph.playback.setMediaVolume(level) }
     fun refreshDeviceVolume() = graph.playback.refreshDeviceVolume()
-    fun savePlaybackState() = persistSnapshot()
     private fun persistSnapshot(position: Long? = null) = viewModelScope.launch {
         persistSnapshotNow(position)
     }

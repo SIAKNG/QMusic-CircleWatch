@@ -113,6 +113,7 @@ import androidx.core.view.WindowInsetsCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ronan.qmusicwatch.data.DownloadEntity
+import com.ronan.qmusicwatch.download.cachedTrack
 import com.ronan.qmusicwatch.data.AppLog
 import com.ronan.qmusicwatch.lyrics.LyricLine
 import com.ronan.qmusicwatch.lyrics.activeLyricIndex
@@ -508,7 +509,6 @@ class MainActivity : ComponentActivity() {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val chrome by vm.chromeState.collectAsStateWithLifecycle()
-    val downloads by vm.downloads.collectAsStateWithLifecycle()
     val watchSettings by vm.settings.collectAsStateWithLifecycle()
     val quality = watchSettings.quality
     val headphoneWarning = watchSettings.headphoneWarning
@@ -687,7 +687,11 @@ class MainActivity : ComponentActivity() {
                 LibraryScreen(nav, pageState, vm, section)
             }
             watchDestination("recent") { val pageState by vm.state.collectAsStateWithLifecycle(); LaunchedEffect(Unit) { vm.loadRecent() }; TrackListScreen("最近播放", pageState.recent, writablePlaylists(pageState.library?.playlists.orEmpty()), vm, pageState.currentTrack?.id) { nav.popBackStack() } }
-            watchDestination("downloads") { DownloadScreen(downloads, vm) { nav.popBackStack() } }
+            watchDestination("downloads") {
+                val downloads by vm.downloads.collectAsStateWithLifecycle()
+                val sessionLoaded by vm.sessionLoaded.collectAsStateWithLifecycle(initialValue = false)
+                DownloadScreen(downloads, vm, sessionLoaded = sessionLoaded) { nav.popBackStack() }
+            }
             watchDestination("player") {
                 val pageState by vm.state.collectAsStateWithLifecycle()
                 val displayedTrack = pageState.pendingPlaybackTrack ?: pageState.currentTrack
@@ -913,6 +917,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (vm.signedIn) item { SettingsModule("离线缓存", null, Icons.Default.Download) { nav.navigate("downloads") } }
                 item { WatchSectionHeader("每日推荐", action = "换一换") { if (daily.isNotEmpty()) dailyOffset = (dailyOffset + dailyCount) % daily.size } }
                 items(shown, key = { it.id }) { TrackRow(it, vm, queue = shown, playlists = writablePlaylists(state.library?.playlists.orEmpty())) }
             } else WatchLazyColumn(
@@ -1297,27 +1302,36 @@ private fun decodeServerQrImage(value: String) = runCatching {
     }
 }
 
-@Composable internal fun DownloadScreen(downloads: List<DownloadEntity>, vm: AppViewModel, onBack: () -> Unit) {
+@Composable internal fun DownloadScreen(downloads: List<DownloadEntity>, vm: AppViewModel, sessionLoaded: Boolean = true, onBack: () -> Unit) {
     val dimensions = LocalWatchDimensions.current
     var confirmDeleteLocked by remember { mutableStateOf(false) }
     var deletingGroup by remember { mutableStateOf<String?>(null) }
     var actionDownload by remember { mutableStateOf<DownloadEntity?>(null) }
-    val own = downloads.filter { it.ownerAccountId == vm.accountId }
-    val locked = downloads.filter { it.ownerAccountId != vm.accountId }
-    val totalBytes = own.sumOf { item -> maxOf(item.downloadedBytes, java.io.File(item.filePath).takeIf { item.status == "complete" && it.exists() }?.length() ?: 0L) }
-    val lockedBytes = locked.sumOf { item -> maxOf(item.downloadedBytes, java.io.File(item.filePath).takeIf { item.status == "complete" && it.exists() }?.length() ?: 0L) }
+    val owner = vm.accountId
+    val (own, locked) = remember(downloads, owner) { downloads.partition { it.ownerAccountId == owner } }
+    val totalBytes = remember(own) { own.sumOf { it.downloadedBytes.coerceAtLeast(0) } }
+    val lockedBytes = remember(locked) { locked.sumOf { it.downloadedBytes.coerceAtLeast(0) } }
+    val groups = remember(own) { own.groupBy(DownloadEntity::groupName) }
     WatchLazyColumn(Modifier.fillMaxSize().padding(horizontal = dimensions.screenPadding), contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp), pinnedTitle = "离线缓存", onPinnedBack = onBack) {
         item { SettingsHeader("离线缓存", onBack) }
+        if (!sessionLoaded) {
+            item { Text("正在读取账号…", color = WatchTextSecondary) }
+            return@WatchLazyColumn
+        }
+        if (own.isEmpty()) item { Text(if (owner == null) "登录原账号后可播放已缓存歌曲" else "缓存完成的歌曲可在此离线播放", color = WatchTextSecondary, fontSize = 11.sp) }
         item { Row(Modifier.fillMaxWidth().height(30.dp), verticalAlignment = Alignment.CenterVertically) { Text("%.1f MB · ${own.size} 首".format(totalBytes / 1024f / 1024f), Modifier.weight(1f), color = WatchTextSecondary, fontSize = 10.sp); TextButton(vm::deleteInvalidDownloads, contentPadding = PaddingValues(horizontal = 5.dp)) { Text("清理失效", fontSize = 10.sp) } } }
         if (locked.isNotEmpty()) item { WatchListRow("其他账号缓存已锁定", "${locked.size} 首 · %.1f MB".format(lockedBytes / 1024f / 1024f), trailing = { WatchIconButton(Icons.Default.Delete, "删除全部锁定缓存", tint = MaterialTheme.colorScheme.error) { confirmDeleteLocked = true } }) }
-        own.groupBy(DownloadEntity::groupName).forEach { (group, values) ->
+        groups.forEach { (group, values) ->
             item(key = "group-$group") { Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) { Text(group, Modifier.weight(1f), color = WatchTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold); TextButton({ deletingGroup = group }, contentPadding = PaddingValues(horizontal = 5.dp)) { Text("删除本组", fontSize = 10.sp) } } }
             items(values, key = { "${it.ownerAccountId}-${it.trackId}" }) { item ->
-                val status = when (item.status) { "complete" -> "已完成"; "queued_wifi" -> "等待 Wi-Fi"; "queued" -> "排队中"; "downloading" -> "下载中"; "paused" -> "已暂停"; "locked" -> "等待原账号登录"; "failed_storage" -> "存储不足，需保留 256MB"; else -> "下载失败" }
+                val status = when (item.status) { "complete" -> "可离线播放"; "queued_wifi" -> "等待 Wi-Fi"; "queued" -> "排队中"; "downloading" -> "下载中"; "paused" -> "已暂停"; "locked" -> "等待原账号登录"; "failed_storage" -> "存储不足，需保留 256MB"; else -> "下载失败" }
                 WatchListRow(
                     title = item.title,
                     subtitle = "$status · ${downloadProgressSummary(item.downloadedBytes, item.totalBytes)}",
                     trailing = { WatchIconButton(Icons.Default.MoreVert, "缓存操作") { actionDownload = item } },
+                    onClick = if (item.status == "complete") {
+                        { vm.playCachedTrack(item, values.filter { it.status == "complete" }.map(DownloadEntity::cachedTrack)) }
+                    } else null,
                 )
             }
         }
@@ -1431,10 +1445,12 @@ private fun decodeServerQrImage(value: String) = runCatching {
         centeredLyricIndex.takeIf { it >= 0 } ?: active
     } else active
     val pager = rememberPlayerPagerState(initialPage)
-    LaunchedEffect(track.id, pager.settledPage) { vm.ensureLyrics() }
+    LaunchedEffect(track.id, pager.settledPage) {
+        if (pager.settledPage == PLAYER_LYRICS_PAGE) vm.ensureLyrics()
+    }
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    BackHandler(enabled = !showVolumePanel && pager.currentPage != PLAYER_CONTROLS_PAGE) {
+    BackHandler(enabled = !showVolumePanel && pager.settledPage != PLAYER_CONTROLS_PAGE) {
         vm.finishCrownSeek()
         scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) }
     }
@@ -1504,22 +1520,20 @@ private fun decodeServerQrImage(value: String) = runCatching {
         if (locked) view.keepScreenOn = true
         onDispose { view.keepScreenOn = previous }
     }
-    LaunchedEffect(track.id, pager.currentPage, locked, showVolumePanel) {
+    LaunchedEffect(track.id, pager.settledPage, locked, showVolumePanel) {
         // A tap on a player control can move focus away from the rotary target.
         // Reclaim it whenever the player/lyrics page changes or lock mode ends.
         delay(80)
-        if (pager.currentPage != PLAYER_QUEUE_PAGE) focusRequester.requestFocus()
+        if (pager.settledPage != PLAYER_QUEUE_PAGE) focusRequester.requestFocus()
     }
-    LaunchedEffect(track.id, lowPowerPlayer) {
-        var elapsed = 0L
+    LaunchedEffect(track.id, lowPowerPlayer, pager.settledPage) {
+        if (pager.settledPage == PLAYER_QUEUE_PAGE) return@LaunchedEffect
         val interval = if (lowPowerPlayer) 1_000L else 200L
         while (true) {
             if (pager.isScrollInProgress) { delay(80); continue }
             val (playingNow, positionNow, durationNow) = vm.playbackSnapshot(track.id)
             vm.observeCrownSeek(track.id, playingNow)
             position = positionNow; duration = durationNow; playing = playingNow
-            elapsed += interval
-            if (elapsed >= 10_000) { elapsed = 0; vm.savePlaybackState() }
             delay(interval)
         }
     }
@@ -1584,7 +1598,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .background(Color.Black)
-            .watchSwipeBack(showVolumePanel || pager.currentPage == PLAYER_QUEUE_PAGE, playerEdgeThreshold, playerEdgeWidth,
+            .watchSwipeBack(showVolumePanel || pager.settledPage == PLAYER_QUEUE_PAGE, playerEdgeThreshold, playerEdgeWidth,
                 if (showVolumePanel) ({ onVolumePanelChange(false) }) else ({ scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) }; Unit }))
             // Rotary input must sit outside the focus target in the modifier
             // chain; this keeps it active after a control has been tapped.
@@ -1611,6 +1625,8 @@ private fun decodeServerQrImage(value: String) = runCatching {
                 val queueState by vm.state.collectAsStateWithLifecycle()
                 LaunchedEffect(pager.settledPage) { if (pager.settledPage == PLAYER_QUEUE_PAGE && vm.signedIn) vm.loadLibrary() }
                 QueueScreen(queue, index, reversed, queueState, vm,
+                    // Offscreen focus triggers bring-into-view and can cancel an adjacent-page animation.
+                    requestCrownFocus = pager.settledPage == PLAYER_QUEUE_PAGE,
                     onPlaySelection = {
                         if (vm.settings.value.autoOpenPlayer) scope.launch { pager.animateScrollToPage(PLAYER_CONTROLS_PAGE) }
                     },
@@ -2718,7 +2734,7 @@ private fun formatFileSize(bytes: Long): String = when {
     )
 }
 
-@Composable internal fun QueueScreen(queue: List<Track>, currentIndex: Int, reversed: Boolean, state: AppUiState, vm: AppViewModel, onPlaySelection: () -> Unit = {}, onBack: () -> Unit) {
+@Composable internal fun QueueScreen(queue: List<Track>, currentIndex: Int, reversed: Boolean, state: AppUiState, vm: AppViewModel, requestCrownFocus: Boolean = true, onPlaySelection: () -> Unit = {}, onBack: () -> Unit) {
     val dimensions = LocalWatchDimensions.current
     var query by remember { mutableStateOf("") }
     var saveDialog by remember { mutableStateOf(false) }
@@ -2730,9 +2746,6 @@ private fun formatFileSize(bytes: Long): String = when {
     val selectedIds = remember { mutableStateListOf<String>() }
     val library = state.library
     LaunchedEffect(state.queueImportTitle) { selectedIds.clear() }
-    LaunchedEffect(queue, dragInProgress) {
-        if (!dragInProgress) workingEntries = stableQueueEntries(queue)
-    }
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
     val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
@@ -2777,6 +2790,7 @@ private fun formatFileSize(bytes: Long): String = when {
         verticalArrangement = Arrangement.spacedBy(1.dp),
         pinnedTitle = pageTitle, onPinnedBack = onBack,
         pinnedAction = queueActions,
+        requestCrownFocus = requestCrownFocus,
     ) {
         item(key = "queue-header", contentType = "header") {
             WatchPageHeader(pageTitle, onBack, action = queueActions)

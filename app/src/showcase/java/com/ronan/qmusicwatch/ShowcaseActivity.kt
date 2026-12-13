@@ -156,7 +156,7 @@ class ShowcaseActivity : ComponentActivity() {
             "collected", "library/collected" -> LibraryScreen(nav, state, vm, LibrarySection.Collected)
             "recent" -> TrackListScreen("最近播放", state.recent, playlists, vm, state.currentTrack?.id, back)
             "detail" -> DetailScreen(CollectionDetail("日落随身听", tracks), null, false, null, playlists, vm, back)
-            "downloads" -> DownloadScreen(downloads, vm, back)
+            "downloads" -> DownloadScreen(downloads, vm, onBack = back)
             "player", "lyrics", "player-menu" -> PlayerScreen(tracks.first(), state.lyrics, vm,
                 "sequential", "normal", true, true, 0, "soft", "left", false, true, "standard", "standard", false,
                 state.profile, true, playlists, false, onBack = back,

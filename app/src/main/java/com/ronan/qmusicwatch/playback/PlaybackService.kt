@@ -375,16 +375,16 @@ class PlaybackService : MediaLibraryService() {
                     runCatching {
                         val graph = application as QMusicApplication
                         val snapshot = json.decodeFromString<PlaybackSnapshot>(graph.settings.playbackSnapshot.first())
-                        if (!snapshot.belongsToAccount(graph.vault.load()?.accountId)) error("播放记录属于其他账号")
+                        val owner = graph.vault.load()?.accountId ?: error("请先登录")
+                        if (!snapshot.belongsToAccount(owner)) error("播放记录属于其他账号")
                         val track = snapshot.track ?: error("没有可恢复的歌曲")
-                        val local = snapshot.streamUrl.takeIf { it.startsWith("file:") }
-                            ?.takeIf { File(android.net.Uri.parse(it).path.orEmpty()).exists() }
+                        val local = graph.downloads.playable(track.id, owner)
+                            ?.let { android.net.Uri.fromFile(File(it.filePath)).toString() }
                         val cachedRemote = trustedQMusicMediaUrl(snapshot.streamUrl)
                         val stream = if (local != null) null else if (cachedRemote.isNotBlank() && snapshot.streamExpiresAt > System.currentTimeMillis() + 30_000) null
                         else graph.api.stream(track, snapshot.quality)
                         val uri = local ?: stream?.url ?: cachedRemote.takeIf(String::isNotBlank) ?: error("播放地址已失效")
                         if (stream != null) {
-                            val owner = graph.vault.load()?.accountId
                             graph.settings.updatePlaybackSnapshot { currentValue ->
                                 val latest = runCatching {
                                     json.decodeFromString<PlaybackSnapshot>(currentValue)
@@ -422,7 +422,7 @@ class PlaybackService : MediaLibraryService() {
         snapshotJob = serviceScope.launch {
             while (isActive) {
                 delay(BACKGROUND_SNAPSHOT_INTERVAL_MS)
-                if (withContext(Dispatchers.Main.immediate) { player.currentMediaItem != null }) {
+                if (withContext(Dispatchers.Main.immediate) { player.isPlaying }) {
                     persistCurrentPlaybackNow()
                 }
             }
@@ -868,7 +868,7 @@ class PlaybackService : MediaLibraryService() {
         val shuffled = if (mode == "shuffle" && queue.size > 1) queue.indices.filter { it != current }.random() else -1
         val targetIndex = nextQueueIndex(queue.size, current, delta, mode, ended = ended, shuffled = shuffled)
         val track = queue.getOrNull(targetIndex) ?: return false
-        val local = graph.db.downloads().find(track.id, owner)?.takeIf { it.status == "complete" && File(it.filePath).exists() }
+        val local = graph.downloads.playable(track.id, owner)
         val preferredQuality = graph.settings.quality.first()
         // Network and local lookups happen outside the snapshot lock; the commit
         // below re-reads the latest snapshot so a concurrent persist cannot be lost.
@@ -893,7 +893,7 @@ class PlaybackService : MediaLibraryService() {
             player.play()
             if (stream?.networkFallback == true) reportNetworkQuality(track.id, stream)
         }
-        graph.db.recent().upsert(RecentEntity(track.id, owner, track.title, track.artists.joinToString(" / "), track.album, track.artworkUrl, System.currentTimeMillis()))
+        graph.db.recent().record(RecentEntity(track.id, owner, track.title, track.artists.joinToString(" / "), track.album, track.artworkUrl, System.currentTimeMillis()))
         return true
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session

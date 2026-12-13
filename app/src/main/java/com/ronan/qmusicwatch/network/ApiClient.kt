@@ -24,7 +24,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.SecureRandom
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
 import java.util.concurrent.TimeUnit
 
 internal fun normalizeHttpsUrl(value: String): String =
@@ -828,8 +828,10 @@ class ApiClient(
     private val random = SecureRandom()
     private val credentialRefreshLock = Mutex()
     private data class CachedStream(val data: StreamData, val generation: Long)
-    private val streamCache = ConcurrentHashMap<String, CachedStream>()
-    private val streamGenerations = ConcurrentHashMap<String, Long>()
+    private val streamCache = LruCache<String, CachedStream>(128)
+    private val streamGenerations = LruCache<String, Long>(512)
+    private val streamCacheLock = Any()
+    private var streamGenerationSequence = 0L
     @Volatile private var verifiedCredentialCookie = ""
     @Volatile private var credentialVerifiedUntil = 0L
     @Volatile private var recentlyRefreshedCookie = ""
@@ -965,9 +967,9 @@ class ApiClient(
     fun invalidateStream(trackId: String) {
         val account = accountId()
         val scopeKey = "$account:$trackId"
-        streamGenerations.merge(scopeKey, 1L, Long::plus)
-        streamCache.keys.removeIf { key ->
-            key.startsWith("$scopeKey:")
+        synchronized(streamCacheLock) {
+            streamGenerations.put(scopeKey, ++streamGenerationSequence)
+            streamCache.snapshot().keys.filter { it.startsWith("$scopeKey:") }.forEach(streamCache::remove)
         }
         AppLog.write("STREAM", "cache-invalidated track=$trackId")
     }
@@ -990,9 +992,11 @@ class ApiClient(
         requireLogin()
         val preferred = normalizeQualityId(quality)
         val scopeKey = "${accountId()}:${track.id}"
-        val generation = streamGenerations.getOrPut(scopeKey) { 0L }
+        val generation = synchronized(streamCacheLock) {
+            streamGenerations.get(scopeKey) ?: (++streamGenerationSequence).also { streamGenerations.put(scopeKey, it) }
+        }
         val cacheKey = "$scopeKey:$preferred"
-        streamCache[cacheKey]?.takeIf {
+        streamCache.get(cacheKey)?.takeIf {
             // A temporary network fallback belongs to that play attempt.
             // Returning to this song must retry the saved default first.
             allowCached && !it.data.networkFallback &&
@@ -1052,7 +1056,7 @@ class ApiClient(
                     if (actual == requested) {
                         // A superseded request must not return an old address to
                         // a caller that is already switching tracks/quality.
-                        requireCurrentStreamGeneration(generation, streamGenerations[scopeKey])
+                        requireCurrentStreamGeneration(generation, streamGenerations.get(scopeKey))
                         cacheStream(cacheKey, scopeKey, generation, bestFallback!!)
                         return@withContext bestFallback!!
                     }
@@ -1071,7 +1075,7 @@ class ApiClient(
             }
         }
         bestFallback?.let {
-            requireCurrentStreamGeneration(generation, streamGenerations[scopeKey])
+            requireCurrentStreamGeneration(generation, streamGenerations.get(scopeKey))
             cacheStream(cacheKey, scopeKey, generation, it)
             return@withContext it
         }
@@ -1086,8 +1090,10 @@ class ApiClient(
         generation: Long,
         stream: StreamData,
     ) {
-        if (streamGenerations[scopeKey] == generation) {
-            streamCache[cacheKey] = CachedStream(stream, generation)
+        synchronized(streamCacheLock) {
+            if (streamGenerations.get(scopeKey) == generation) {
+                streamCache.put(cacheKey, CachedStream(stream, generation))
+            }
         }
     }
 
@@ -1704,7 +1710,7 @@ class ApiClient(
                 AppLog.write("AUTH", "credential persistence failed provider=$provider")
                 throw QqCredentialExpiredException("登录状态保存失败，请重新扫码登录一次")
             }
-            streamCache.clear()
+            streamCache.evictAll()
             verifiedCredentialCookie = ""
             credentialVerifiedUntil = 0L
             recentlyRefreshedCookie = refreshed

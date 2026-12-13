@@ -28,6 +28,18 @@ import java.util.UUID
 
 fun cachedLyricsFile(audioPath: String) = File(audioPath.removeSuffix(".audio") + ".lyrics.json")
 fun cachedArtworkFile(audioPath: String) = File(audioPath.removeSuffix(".audio") + ".cover")
+internal fun DownloadEntity.completedAudio(): File? {
+    if (status != "complete") return null
+    val file = File(filePath)
+    if (!file.isFile) return null
+    val size = file.length()
+    return file.takeIf { size > 0L && (totalBytes <= 0L || size == totalBytes) }
+}
+
+internal fun DownloadEntity.cachedTrack() = Track(
+    trackId, title, artists.split(" / ").filter(String::isNotBlank), artworkUrl = artworkUrl,
+)
+
 internal fun offlineAudioRelativePath(owner: String, trackId: String): String =
     "offline/${downloadHash(owner)}/${downloadHash("$owner:$trackId")}.audio"
 private fun downloadHash(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()).joinToString("") { "%02x".format(it) }
@@ -90,6 +102,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (graph.vault.load()?.accountId != owner) { db.downloads().progress(id, owner, "locked", part.length(), -1); return@withContext Result.failure() }
         fun availableBytes() = if (android.os.Build.VERSION.SDK_INT >= 26) runCatching { applicationContext.getSystemService(android.os.storage.StorageManager::class.java).getAllocatableBytes(android.os.storage.StorageManager.UUID_DEFAULT) }.getOrDefault(dir.usableSpace) else dir.usableSpace
         if (!hasDownloadSpace(availableBytes(), -1)) { db.downloads().progress(id, owner, "failed_storage", part.length(), -1); return@withContext Result.failure(workDataOf("reason" to "存储空间不足，需保留 256MB")) }
+        var audioFinalized = false
         runCatching {
             val track = Track(
                 id = id, title = inputData.getString("title").orEmpty(), artists = inputData.getString("artists").orEmpty().split(" / ").filter(String::isNotBlank),
@@ -187,14 +200,16 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     }
                 }
             }
-            if (!complete || totalBytes >= 0 && part.length() != totalBytes) error("下载文件不完整 (${part.length()}/$totalBytes)")
+            if (!complete || part.length() <= 0L || totalBytes >= 0 && part.length() != totalBytes) error("下载文件不完整 (${part.length()}/$totalBytes)")
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) error("cannot finalize download")
             db.downloads().progress(id, owner, "complete", target.length(), target.length())
-            runCatching { graph.api.lyrics(id) }
+            audioFinalized = true
+            runCatching {
+                val lyrics = downloadJson.encodeToString(graph.api.lyrics(id))
+                if (lyrics.toByteArray().size <= MAX_CACHED_LYRICS_BYTES) cachedLyricsFile(target.absolutePath).writeText(lyrics)
+            }
                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                .getOrNull()
-                ?.let { cachedLyricsFile(target.absolutePath).writeText(downloadJson.encodeToString(it)) }
             trustedQMusicImageUrl(track.artworkUrl).takeIf(String::isNotBlank)?.let { artwork ->
                 val cover = cachedArtworkFile(target.absolutePath)
                 val coverPart = File("${cover.absolutePath}.part")
@@ -211,6 +226,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }
             }
         }.fold(onSuccess = { Result.success() }, onFailure = { error ->
+            if (audioFinalized) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                return@fold Result.success()
+            }
             if (error is kotlinx.coroutines.CancellationException && !isStopped) throw error
             val status = when { isStopped -> "paused"; error is StorageReserveException -> "failed_storage"; error is AccountChangedException -> "locked"; else -> "failed" }
             db.downloads().progress(id, owner, status, part.length(), -1)
@@ -246,10 +265,23 @@ internal fun downloadWorkRequest(
 class DownloadController(private val context: Context, private val db: AppDatabase) {
     private val schedulingMutex = Mutex()
     val downloads = db.downloads().observeAll()
+    suspend fun playable(trackId: String, owner: String): DownloadEntity? = withContext(Dispatchers.IO) {
+        db.downloads().find(trackId, owner)?.takeIf { it.completedAudio() != null }
+    }
+
+    suspend fun cleanOrphanedFiles() = withContext(Dispatchers.IO) {
+        schedulingMutex.withLock {
+            val registered = db.downloads().all().mapTo(hashSetOf(), DownloadEntity::filePath)
+            deleteOrphanedOfflineFiles(File(context.filesDir, "offline"), registered, System.currentTimeMillis())
+        }
+    }
+
     suspend fun enqueue(track: Track, owner: String, quality: String, wifiOnly: Boolean, groupName: String) = withContext(Dispatchers.IO) { schedulingMutex.withLock {
         val target = File(context.filesDir, offlineAudioRelativePath(owner, track.id))
         val part = File(target.parentFile, target.name.removeSuffix(".audio") + ".part")
         val existing = db.downloads().find(track.id, owner)
+        // A repeat cache tap must not hide an already playable local copy.
+        if (existing?.completedAudio() != null) return@withLock
         val requestedQuality = normalizeQualityId(quality)
         val canResume = canResumePartialDownload(existing?.quality, requestedQuality)
         if (part.exists() && !canResume) part.delete()
@@ -305,7 +337,7 @@ class DownloadController(private val context: Context, private val db: AppDataba
     }
     suspend fun delete(trackId: String, owner: String) { pause(trackId, owner); db.downloads().find(trackId, owner)?.let { File(it.filePath).delete(); File(it.filePath.removeSuffix(".audio") + ".part").delete(); cachedLyricsFile(it.filePath).delete(); cachedArtworkFile(it.filePath).let { cover -> cover.delete(); File("${cover.absolutePath}.part").delete() } }; db.downloads().delete(trackId, owner) }
     suspend fun deleteInvalid(owner: String): Int {
-        val invalid = db.downloads().all().filter { it.ownerAccountId == owner && (it.status == "complete" && !File(it.filePath).exists() || it.status.startsWith("failed")) }
+        val invalid = db.downloads().all().filter { it.ownerAccountId == owner && (it.status == "complete" && it.completedAudio() == null || it.status.startsWith("failed")) }
         invalid.forEach { delete(it.trackId, owner) }
         return invalid.size
     }

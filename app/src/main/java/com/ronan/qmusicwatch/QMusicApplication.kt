@@ -10,6 +10,7 @@ import com.ronan.qmusicwatch.data.SessionVault
 import com.ronan.qmusicwatch.data.SettingsStore
 import com.ronan.qmusicwatch.data.AppLog
 import com.ronan.qmusicwatch.download.DownloadController
+import com.ronan.qmusicwatch.download.trimTemporaryLyrics
 import com.ronan.qmusicwatch.network.ApiClient
 import com.ronan.qmusicwatch.network.ControlPlaneClient
 import com.ronan.qmusicwatch.network.trustedQMusicImageUrl
@@ -17,6 +18,10 @@ import com.ronan.qmusicwatch.playback.PlaybackConnection
 import com.ronan.qmusicwatch.update.UpdateManager
 import okhttp3.OkHttpClient
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val IMAGE_CACHE_DIRECTORY = "qmusic_image_cache"
 internal const val IMAGE_CACHE_MAX_SIZE_BYTES = 64L * 1024L * 1024L
@@ -85,6 +90,13 @@ class QMusicApplication : Application(), ImageLoaderFactory {
         downloads = DownloadController(this, db)
         settings = SettingsStore(this)
         playback = PlaybackConnection(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            delay(3_000)
+            runCatching {
+                trimTemporaryLyrics(File(cacheDir, "lyrics"))
+                downloads.cleanOrphanedFiles()
+            }.onFailure { AppLog.write("CACHE", "maintenance ${it.javaClass.simpleName}") }
+        }
     }
 
     override fun newImageLoader(): ImageLoader = persistentQMusicImageLoader(this)

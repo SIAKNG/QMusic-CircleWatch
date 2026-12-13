@@ -41,8 +41,12 @@ class PlayerSeekingComposeTest {
         compose.onNodeWithText("播放器").assertIsDisplayed()
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
         compose.onNodeWithText("歌词").assertIsDisplayed()
-        compose.onNodeWithTag("player-pages").performTouchInput { swipe(center.copy(x = 1f), center.copy(x = center.x * 1.8f)) }
+        compose.onNodeWithTag("player-pages").performTouchInput {
+            swipe(center.copy(x = 1f), center.copy(x = center.x * 1.95f), durationMillis = 90)
+        }
         compose.onNodeWithText("播放器").assertIsDisplayed()
+        compose.onNodeWithTag("player-pages").performTouchInput { swipeRight() }
+        compose.onNodeWithText("播放列表").assertIsDisplayed()
     }
 
     @Test fun seekControlHasARealSelectedStateAndNumericPreviewReplacesThePlayIcon() {

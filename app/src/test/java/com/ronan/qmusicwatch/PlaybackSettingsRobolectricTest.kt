@@ -285,14 +285,29 @@ class PlaybackSettingsRobolectricTest {
 
     @Test fun existingStandardCacheIsPlayedAndReportedAtItsActualQuality() = runBlocking {
         val audio = File(app.filesDir, "test-offline.audio").apply { writeBytes(byteArrayOf(0, 1)) }
-        app.db.downloads().upsert(DownloadEntity(
+        val cached = DownloadEntity(
             track.id, "test-owner", track.title, "Artist", "", audio.absolutePath,
             "complete", audio.length(), audio.length(), quality = "standard",
-        ))
+        )
+        app.db.downloads().upsert(cached)
         val vm = viewModel()
-        vm.requestPlay(track, allowSpeaker = true)
+        vm.playCachedTrack(cached, listOf(track))
         awaitCondition { vm.state.value.currentTrack?.id == track.id }
         assertEquals("standard", vm.state.value.activeStreamQuality)
+        assertTrue(app.settings.playbackSnapshot.first().contains("test-offline.audio"))
+        assertTrue(streamRequests.isEmpty())
+    }
+
+    @Test fun truncatedOfflineAudioDoesNotFallBackToNetworkOrUnlockOtherAccounts() = runBlocking {
+        val audio = File(app.filesDir, "test-truncated.audio").apply { writeBytes(byteArrayOf(0, 1)) }
+        val cached = DownloadEntity(track.id, "test-owner", track.title, "Artist", "", audio.absolutePath, "complete", 10, 10)
+        app.db.downloads().upsert(cached)
+        val vm = viewModel()
+        vm.playCachedTrack(cached.copy(ownerAccountId = "other"), emptyList())
+        assertNull(vm.state.value.pendingPlaybackTrack)
+        vm.playCachedTrack(cached, listOf(track))
+        awaitCondition { vm.state.value.message.orEmpty().contains("歌曲缓存缺失") }
+        assertNull(vm.state.value.currentTrack)
         assertTrue(streamRequests.isEmpty())
     }
 
