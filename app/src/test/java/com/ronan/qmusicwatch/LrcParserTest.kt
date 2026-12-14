@@ -1,6 +1,9 @@
 package com.ronan.qmusicwatch
 
 import com.ronan.qmusicwatch.lyrics.LrcParser
+import com.ronan.qmusicwatch.lyrics.LyricLine
+import com.ronan.qmusicwatch.lyrics.LyricWord
+import com.ronan.qmusicwatch.lyrics.hasWordTiming
 import com.ronan.qmusicwatch.lyrics.highlightedCharacters
 import com.ronan.qmusicwatch.lyrics.activeLyricIndex
 import com.ronan.qmusicwatch.lyrics.lyricRenderProgress
@@ -10,6 +13,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LrcParserTest {
+    @Test fun wordValidationPreservesExactTextAndTimingOrder() {
+        val first = LyricWord("你好", 0, 120)
+        val last = LyricWord(" 🎵", 120, 70)
+        val line = LyricLine(0, "你好 🎵", words = listOf(first, last))
+        assertTrue(hasWordTiming(line))
+        assertTrue(hasWordTiming(line.copy(words = listOf(first, last.copy(startMs = 0)))))
+        assertTrue(!hasWordTiming(line.copy(text = "你好 🎵!")))
+        assertTrue(!hasWordTiming(line.copy(text = "你好")))
+        assertTrue(!hasWordTiming(line.copy(words = listOf(first.copy(startMs = -1), last))))
+        assertTrue(!hasWordTiming(line.copy(words = listOf(first.copy(startMs = 121), last))))
+        assertTrue(!hasWordTiming(line.copy(words = listOf(first, last.copy(durationMs = 0)))))
+    }
+
     @Test fun fallsBackToPlainDecryptedQrcWhenOriginalIsMissing() {
         val lines = LrcParser.parse("", wordSync = "词：作者\n第一句\n第二句")
         assertEquals(listOf("词：作者", "第一句", "第二句"), lines.map { it.text })

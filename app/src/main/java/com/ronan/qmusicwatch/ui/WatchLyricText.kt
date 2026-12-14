@@ -54,26 +54,30 @@ internal fun WatchLyricText(
     )
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val validTiming = remember(wordTimedLine) { wordTimedLine?.takeIf(::hasWordTiming) }
-    val sample = remember(playbackPositionMs, playing) { LyricPlaybackSample(playbackPositionMs) }
-    val latestSample by rememberUpdatedState(sample)
-    val frameProgress = remember(text) { mutableFloatStateOf(renderProgress ?: 0f) }
-    LaunchedEffect(validTiming, playing, lowPower) {
-        val line = validTiming ?: return@LaunchedEffect
-        if (!playing) return@LaunchedEffect
-        var anchorSample: LyricPlaybackSample? = null
-        var anchorFrame = 0L
-        while (isActive) {
-            withFrameNanos { frame ->
-                val current = latestSample
-                if (current !== anchorSample) { anchorSample = current; anchorFrame = frame }
-                val elapsedMs = ((frame - anchorFrame) / 1_000_000L).coerceIn(0L, 1_500L)
-                // Only draw reads this state; advancing a frame never measures
-                // text or recomposes the player/list. Word gaps do not redraw.
-                frameProgress.floatValue = timedLyricProgress(line, current.positionMs + elapsedMs)
+    // Static text and translations have no karaoke clock. Keep the emphasis
+    // animation above alive even when the timestamped row changes.
+    val frameProgress = if (validTiming != null && playing) {
+        val progress = remember(text) { mutableFloatStateOf(renderProgress ?: 0f) }
+        val sample = remember(playbackPositionMs, playing) { LyricPlaybackSample(playbackPositionMs) }
+        val latestSample by rememberUpdatedState(sample)
+        LaunchedEffect(validTiming, playing, lowPower) {
+            val line = validTiming
+            var anchorSample: LyricPlaybackSample? = null
+            var anchorFrame = 0L
+            while (isActive) {
+                withFrameNanos { frame ->
+                    val current = latestSample
+                    if (current !== anchorSample) { anchorSample = current; anchorFrame = frame }
+                    val elapsedMs = ((frame - anchorFrame) / 1_000_000L).coerceIn(0L, 1_500L)
+                    // Only draw reads this state; advancing a frame never measures
+                    // text or recomposes the player/list. Word gaps do not redraw.
+                    progress.floatValue = timedLyricProgress(line, current.positionMs + elapsedMs)
+                }
+                if (lowPower) delay(30)
             }
-            if (lowPower) delay(30)
         }
-    }
+        progress
+    } else null
     Text(
         text = text,
         modifier = modifier.layout { measurable, constraints ->
@@ -91,7 +95,7 @@ internal fun WatchLyricText(
         }.fillMaxWidth().drawWithContent {
             drawContent()
             val layout = textLayout
-            val progress = if (validTiming != null && playing) frameProgress.floatValue else renderProgress
+            val progress = frameProgress?.floatValue ?: renderProgress
             if (progress != null && layout != null && progress > 0f && text.isNotEmpty()) {
                 val characters = progress.coerceIn(0f, 1f) * text.length
                 val completed = floor(characters).toInt().coerceIn(0, text.length)

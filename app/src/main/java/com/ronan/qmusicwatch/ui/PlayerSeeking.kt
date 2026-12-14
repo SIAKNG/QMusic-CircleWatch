@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +77,7 @@ internal fun Modifier.watchPageLayer(pager: PagerState): Modifier = graphicsLaye
     LaunchedEffect(state, keepPages) {
         if (keepPages) {
             delay(480)
-            while (state.isScrollInProgress) delay(80)
+            if (state.isScrollInProgress) androidx.compose.runtime.snapshotFlow { state.isScrollInProgress }.first { !it }
             retained.intValue = 2
         }
     }

@@ -46,3 +46,9 @@ HPLandroidx/compose/runtime/snapshots/StateListIterator;->**(**)**
 HPLandroidx/compose/ui/graphics/drawscope/CanvasDrawScopeKt$asDrawTransform$1;->**(**)**
 HPLandroidx/compose/ui/graphics/vector/PathBuilder;->**(**)**
 HPLcoil/compose/AsyncImagePainterKt;->**(**)**
+
+# Scroll, page transitions and volume gestures used after startup.
+HPLcom/ronan/qmusicwatch/ui/PlayerSeekingKt;->**(**)**
+HPLcom/ronan/qmusicwatch/ui/WatchVolumePanelKt;->**(**)**
+HPLcom/ronan/qmusicwatch/ui/CrownScrollController;->**(**)**
+HPLcom/ronan/qmusicwatch/ui/RoundListScope;->**(**)**

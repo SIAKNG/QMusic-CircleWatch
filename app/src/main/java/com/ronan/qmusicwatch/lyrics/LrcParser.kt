@@ -9,10 +9,18 @@ data class LyricLine(
 fun activeLyricIndex(lines: List<LyricLine>, positionMs: Long): Int =
     lines.indexOfLast { it.timeMs >= 0 && it.timeMs <= positionMs }
 
-fun hasWordTiming(line: LyricLine): Boolean = line.words.isNotEmpty() &&
-    line.words.joinToString("") { it.text } == line.text &&
-    line.words.all { it.startMs >= 0 && it.durationMs > 0 } &&
-    line.words.zipWithNext().all { (a, b) -> b.startMs >= a.startMs }
+fun hasWordTiming(line: LyricLine): Boolean {
+    if (line.words.isEmpty()) return false
+    var offset = 0
+    var previous = 0L
+    for (word in line.words) {
+        if (word.startMs < previous || word.durationMs <= 0 ||
+            !line.text.startsWith(word.text, offset)) return false
+        offset += word.text.length
+        previous = word.startMs
+    }
+    return offset == line.text.length
+}
 
 /** No inferred line-duration sweep: LRC-only lines use whole-line emphasis. */
 fun lyricRenderProgress(line: LyricLine, positionMs: Long): Float? {

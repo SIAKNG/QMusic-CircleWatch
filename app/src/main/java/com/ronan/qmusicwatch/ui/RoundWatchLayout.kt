@@ -215,13 +215,15 @@ internal fun WatchHomeColumn(
                 if (!dims.isRound) row.place(0, y)
                 else row.placeWithLayer(0, y) {
                     val mid = center - scroll.value
-                    val visible = mid + size.height / 2f > 0f && mid - size.height / 2f < diameter
-                    val scale = if (visible) roundItemScale(size.width, size.height, mid, diameter) else .3f
+                    val scale = roundItemScale(size.width, size.height, mid, diameter)
+                    // A shrunken edge item can be entirely outside the viewport
+                    // even while its unscaled layout bounds intersect it.
+                    val extent = size.height * scale / 2f
+                    val visible = mid + extent > 0f && mid - extent < diameter
                     scaleX = scale
                     scaleY = scale
                     alpha = if (visible) 1f else 0f
-                    // Keep the row contents stable as the column moves.
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    if (visible) compositingStrategy = CompositingStrategy.Offscreen
                 }
                 y += row.height + gap
             }
@@ -356,6 +358,7 @@ fun WatchLazyColumn(
     }
     if (showPinned) {
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .background(Brush.verticalGradient(colorStops = arrayOf(
                 0f to androidx.compose.ui.graphics.Color.Black,
                 .9f to androidx.compose.ui.graphics.Color.Black,

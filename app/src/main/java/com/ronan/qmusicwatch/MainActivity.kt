@@ -131,6 +131,7 @@ import com.ronan.qmusicwatch.update.UpdateInstaller
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -391,10 +392,19 @@ class MainActivity : ComponentActivity() {
     private var hardwareVolumeHandler: ((Int) -> Boolean)? = null
     private var hardwareRotaryHandler: ((Float, Long) -> Boolean)? = null
     private val listCrownHandlers = linkedMapOf<(Float, Long) -> Boolean, () -> Boolean>()
+    // Registration changes only at navigation or focus boundaries. Snapshot
+    // newest-first there so a burst of rotary events needs no list copies.
+    private var crownDispatch = emptyList<Pair<(Float, Long) -> Boolean, () -> Boolean>>()
+    private fun refreshCrownDispatch() {
+        crownDispatch = listCrownHandlers.toList().asReversed()
+    }
     internal fun registerListCrownHandler(handler: (Float, Long) -> Boolean, visible: () -> Boolean) {
         listCrownHandlers[handler] = visible
+        refreshCrownDispatch()
     }
-    internal fun removeListCrownHandler(handler: (Float, Long) -> Boolean) { listCrownHandlers.remove(handler) }
+    internal fun removeListCrownHandler(handler: (Float, Long) -> Boolean) {
+        if (listCrownHandlers.remove(handler) != null) refreshCrownDispatch()
+    }
     private val rotaryPixelFactor by lazy {
         ViewConfigurationCompat.getScaledVerticalScrollFactor(ViewConfiguration.get(this), this)
     }
@@ -436,7 +446,9 @@ class MainActivity : ComponentActivity() {
             // Android Compose converts scroll-axis units to negative screen
             // pixels. Keep the activity fallback in the same coordinate space.
             if (hardwareRotaryHandler?.invoke(-delta * rotaryPixelFactor, event.eventTime) == true) return true
-            for ((handler, visible) in listCrownHandlers.entries.toList().asReversed()) {
+            val handlers = crownDispatch
+            for (i in handlers.indices) {
+                val (handler, visible) = handlers[i]
                 if (visible() && handler(-delta * rotaryPixelFactor, event.eventTime)) return true
             }
         }
@@ -894,8 +906,9 @@ class MainActivity : ComponentActivity() {
     val daily = state.home?.daily.orEmpty()
     val shown = remember(daily, dailyOffset, dailyCount) { dailyBatch(daily, dailyOffset, dailyCount) }
     val writable = remember(state.library?.playlists) { writablePlaylists(state.library?.playlists.orEmpty()) }
-    LaunchedEffect(pager.settledPage, state.sessionLoaded, vm.signedIn, state.profileLoaded, state.library, state.recentLoaded) {
-        if (pager.settledPage == 1 && vm.signedIn) {
+    LaunchedEffect(pager, state.sessionLoaded, vm.signedIn, state.profileLoaded, state.library, state.recentLoaded) {
+        snapshotFlow { pager.settledPage }.collect { page ->
+            if (page != 1 || !vm.signedIn) return@collect
             if (!state.profileLoaded) vm.loadProfile()
             if (state.library == null) vm.loadLibrary()
             if (!state.recentLoaded) vm.loadRecent()
@@ -907,7 +920,7 @@ class MainActivity : ComponentActivity() {
         var ready by remember { mutableStateOf(false) }
         LaunchedEffect(pager) {
             delay(650)
-            while (pager.isScrollInProgress) delay(80)
+            if (pager.isScrollInProgress) snapshotFlow { pager.isScrollInProgress }.first { !it }
             ready = true
         }
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = if (ready) 1 else 0) { page ->
@@ -978,10 +991,16 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SettingsModule("设置", null, Icons.Default.Settings) { nav.navigate("settings") } }
             }
         }
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp), horizontalArrangement = Arrangement.Center) {
-            repeat(2) { page ->
-                Box(Modifier.padding(2.dp).size(if (pager.currentPage == page) 6.dp else 4.dp).background(if (pager.currentPage == page) WatchAccent else WatchDivider, RoundedCornerShape(50)))
-            }
+        // The pair always occupies 18 x 10 dp. Moving the active dot only
+        // invalidates this small drawing layer, never the pager layout.
+        androidx.compose.foundation.Canvas(Modifier.align(Alignment.BottomCenter)
+            .padding(bottom = 2.dp).size(18.dp, 10.dp).graphicsLayer()) {
+            val selected = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl)
+                1 - pager.currentPage else pager.currentPage
+            drawCircle(WatchAccent, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(
+                (if (selected == 0) 5.dp else 13.dp).toPx(), center.y))
+            drawCircle(WatchDivider, 2.dp.toPx(), androidx.compose.ui.geometry.Offset(
+                (if (selected == 0) 14.dp else 4.dp).toPx(), center.y))
         }
     }
 }
@@ -1425,7 +1444,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
     val (renderOriginal, renderTranslation) = lyricLayers(showOriginal, showTranslation, hasTranslation)
     val lyricSp = when (lyricSize) { "small" -> 15f; "large" -> 19f; else -> 17f }
     val centerLyrics = lyricAlignment == "center"
-    val listState = key(track.id) { rememberLazyListState() }
+    val listState = key(track.id) { rememberWatchListState() }
     val lyricLineHeightPx = with(LocalDensity.current) { dimensions.lyricRowHeight.roundToPx() }
     val lyricListDragged by listState.interactionSource.collectIsDraggedAsState()
     var manualLyricSelection by remember(track.id) { mutableStateOf(false) }
@@ -1448,11 +1467,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
             layout.visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2f - center) }?.index ?: -1
         }
     }
-    // During automatic playback, avoid observing layoutInfo. That observation
-    // makes every scroll animation frame recompose the whole player.
-    val focusedLyricIndex = if (manualLyricSelection) {
-        centeredLyricIndex.takeIf { it >= 0 } ?: active
-    } else active
+    // Read browse focus inside the row, not from the entire player.
     val pager = rememberPlayerPagerState(initialPage)
     LaunchedEffect(track.id, pager.settledPage) {
         if (pager.settledPage == PLAYER_LYRICS_PAGE) vm.ensureLyrics()
@@ -1539,7 +1554,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
         if (pager.settledPage == PLAYER_QUEUE_PAGE) return@LaunchedEffect
         val interval = if (lowPowerPlayer) 1_000L else 200L
         while (true) {
-            if (pager.isScrollInProgress) { delay(80); continue }
+            if (pager.isScrollInProgress) snapshotFlow { pager.isScrollInProgress }.first { !it }
             val (playingNow, positionNow, durationNow) = vm.playbackSnapshot(track.id)
             vm.observeCrownSeek(track.id, playingNow)
             position = positionNow; duration = durationNow; playing = playingNow
@@ -1552,7 +1567,9 @@ private fun decodeServerQrImage(value: String) = runCatching {
     }
     suspend fun centerLyric(index: Int) {
         if (index !in lyrics.indices) return
-        while (listState.layoutInfo.viewportSize.height == 0) delay(16)
+        if (listState.layoutInfo.viewportSize.height == 0) {
+            snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
+        }
         var layout = listState.layoutInfo
         var item = layout.visibleItemsInfo.firstOrNull { it.index == index }
         if (item == null) {
@@ -1585,7 +1602,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
         if (lyricListDragged) {
             manualLyricSelection = true
         } else if (manualLyricSelection) {
-            while (listState.isScrollInProgress) delay(50)
+            if (listState.isScrollInProgress) snapshotFlow { listState.isScrollInProgress }.first { !it }
             delay(3_000)
             manualLyricSelection = false
         }
@@ -1645,7 +1662,6 @@ private fun decodeServerQrImage(value: String) = runCatching {
                 BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                         LazyColumn(
                             Modifier.fillMaxSize()
-                                .clipToBounds()
                                 .pointerInput(track.id) {
                                     detectTapGestures(onTap = { revealLyricChrome() })
                                 }
@@ -1668,8 +1684,9 @@ private fun decodeServerQrImage(value: String) = runCatching {
                             }
                             items(lyrics.size, key = { index -> "${track.id}:$index" }) { index ->
                                 val line = lyrics[index]
-                                val isFocused = index == focusedLyricIndex
-                                val isPlaybackLine = index == active
+                                val isPlaybackLine by remember(index, track.id, lyrics, lyricOffset) {
+                                    derivedStateOf { index == active }
+                                }
                                 val motionDuration = if (lyricAnimation == "off") 0 else 200
                                 // Playback emphasis is independent of manual browse focus.
                                 val emphasizeLine = !hasTimeline || isPlaybackLine
@@ -1689,7 +1706,12 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                         }
                                     }
                                 }
-                                val showTime = hasTimeline && line.timeMs >= 0 && manualLyricSelection && isFocused
+                                val showTime by remember(index, listState, hasTimeline, line.timeMs, lyrics, lyricOffset) {
+                                    derivedStateOf {
+                                        hasTimeline && line.timeMs >= 0 && manualLyricSelection &&
+                                            index == (centeredLyricIndex.takeIf { it >= 0 } ?: active)
+                                    }
+                                }
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .then(
@@ -1747,7 +1769,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                     if (showTime) Box(Modifier.width(34.dp), contentAlignment = Alignment.CenterEnd) {
                                         Text(
                                             lyricTime(line.timeMs),
-                                            color = if (isFocused) playerAccent else WatchTextSecondary,
+                                            color = playerAccent,
                                             fontSize = 9.sp,
                                             maxLines = 1,
                                             softWrap = false,
