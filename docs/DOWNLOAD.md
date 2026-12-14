@@ -2,6 +2,16 @@
 
 QMusic-CircleWatch 是 QQ 音乐安卓手表版第三方应用，适用于圆形表盘。
 
+## 1.4
+
+[![下载 1.4 支持媒体控制版](buttons/download-media.svg)](https://github.com/SIAKNG/QMusic-CircleWatch/releases/tag/v1.4)
+
+[下载 APK](https://github.com/SIAKNG/QMusic-CircleWatch/releases/download/v1.4/QMusic-CircleWatch-1.4.apk) · [下载完整离线包（内含中文名称 APK）](https://github.com/SIAKNG/QMusic-CircleWatch/releases/download/v1.4/QMusic-CircleWatch-1.4-Package.zip)
+
+文件：`QMusic-CircleWatch-1.4-支持媒体控制版.apk`。仅提供支持 OPPO 原厂媒体控制的版本，安装前需卸载同包名官方 QQ 音乐；本项目旧版本可直接覆盖更新。
+
+[查看 1.4 更新与安装说明](RELEASE_1_4.md)
+
 ## 1.3
 
 [![下载 1.3 支持媒体控制版](buttons/download-media.svg)](https://github.com/SIAKNG/QMusic-CircleWatch/releases/tag/v1.3)

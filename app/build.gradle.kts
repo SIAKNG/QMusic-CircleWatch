@@ -65,8 +65,8 @@ android {
         applicationId = if (oppoMediaCompat) "com.tencent.qqmusicwatch" else "com.qmusicwatch.round"
         minSdk = 24
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.3"
+        versionCode = 6
+        versionName = "1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["usesCleartext"] = "false"
         buildConfigField("boolean", "QMUSIC_UPDATES_ENABLED", "false")
