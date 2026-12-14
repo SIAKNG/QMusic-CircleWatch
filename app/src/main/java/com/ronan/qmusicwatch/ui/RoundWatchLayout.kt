@@ -19,10 +19,10 @@ import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
@@ -108,24 +108,21 @@ internal fun roundItemScaleFromTop(width: Float, height: Float, top: Float, diam
 }
 
 private fun Modifier.roundListItem(
-    state: LazyListState, index: Int, containerTop: () -> Float,
-): Modifier = composed {
-    if (!LocalWatchDimensions.current.isRound) return@composed this
-    val config = LocalConfiguration.current
-    val density = LocalDensity.current
-    val diameter = with(density) { minOf(config.screenWidthDp, config.screenHeightDp).dp.toPx() }
+    state: LazyListState, index: Int, containerTop: () -> Float, diameter: Float,
+): Modifier = graphicsLayer {
     // Read scroll position only in the render layer. Changing item measurement
     // while scrolling creates a feedback loop between item heights and offsets.
-    this.graphicsLayer {
-        val info = state.layoutInfo
-        val item = info.visibleItemsInfo.firstOrNull { it.index == index }
-        val scale = if (item == null) .3f else roundItemScale(
-            size.width, size.height,
-            containerTop() + item.offset - info.viewportStartOffset + item.size / 2f, diameter,
-        )
-        scaleX = scale
-        scaleY = scale
-    }
+    val info = state.layoutInfo
+    val visible = info.visibleItemsInfo
+    val slot = index - (visible.firstOrNull()?.index ?: 0)
+    val item = visible.getOrNull(slot)?.takeIf { it.index == index }
+        ?: visible.firstOrNull { it.index == index }
+    val scale = if (item == null) .3f else roundItemScale(
+        size.width, size.height,
+        containerTop() + item.offset - info.viewportStartOffset + item.size / 2f, diameter,
+    )
+    scaleX = scale
+    scaleY = scale
 }
 
 private class CrownViewport { var bounds: Rect? = null }
@@ -134,13 +131,14 @@ private class CrownViewport { var bounds: Rect? = null }
 private class RoundListScope(
     private val delegate: LazyListScope,
     private val state: LazyListState,
+    private val diameter: Float,
     private val containerTop: () -> Float,
 ) : LazyListScope {
     private var nextIndex = 0
     override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
         val index = nextIndex++
         delegate.item(key, contentType) {
-            Box(Modifier.fillMaxWidth().testTag("round-list-item").roundListItem(this@RoundListScope.state, index, this@RoundListScope.containerTop), contentAlignment = Alignment.Center) { content() }
+            Box(Modifier.fillMaxWidth().testTag("round-list-item").roundListItem(this@RoundListScope.state, index, this@RoundListScope.containerTop, this@RoundListScope.diameter), contentAlignment = Alignment.Center) { content() }
         }
     }
 
@@ -151,16 +149,28 @@ private class RoundListScope(
         val start = nextIndex
         nextIndex += count
         delegate.items(count, key, contentType) { index ->
-            Box(Modifier.fillMaxWidth().testTag("round-list-item").roundListItem(this@RoundListScope.state, start + index, this@RoundListScope.containerTop), contentAlignment = Alignment.Center) { itemContent(index) }
+            Box(Modifier.fillMaxWidth().testTag("round-list-item").roundListItem(this@RoundListScope.state, start + index, this@RoundListScope.containerTop, this@RoundListScope.diameter), contentAlignment = Alignment.Center) { itemContent(index) }
         }
     }
+}
+
+/** Bounded by screen distance even for large libraries. The two short home
+ * lists can retain their headers and last screen of rows for rapid reversals. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun rememberWatchListState(home: Boolean = false): LazyListState {
+    val window = remember(home) {
+        if (home) LazyLayoutCacheWindow(224.dp, 352.dp)
+        else LazyLayoutCacheWindow(96.dp, 144.dp)
+    }
+    return rememberLazyListState(cacheWindow = window)
 }
 
 /** Shared circular list: proportional end space, crown scrolling and chord-aware items. */
 @Composable
 fun WatchLazyColumn(
     modifier: Modifier = Modifier,
-    state: LazyListState = rememberLazyListState(),
+    state: LazyListState = rememberWatchListState(),
     contentPadding: PaddingValues = PaddingValues(0.dp),
     reverseLayout: Boolean = false,
     verticalArrangement: Arrangement.Vertical = if (!reverseLayout) Arrangement.Top else Arrangement.Bottom,
@@ -272,7 +282,7 @@ fun WatchLazyColumn(
         horizontalAlignment = horizontalAlignment,
         flingBehavior = flingBehavior, userScrollEnabled = userScrollEnabled,
     ) {
-        if (round) RoundListScope(this, state) { containerTop }.content() else content()
+        if (round) RoundListScope(this, state, diameter) { containerTop }.content() else content()
     }
     if (showPinned) {
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()

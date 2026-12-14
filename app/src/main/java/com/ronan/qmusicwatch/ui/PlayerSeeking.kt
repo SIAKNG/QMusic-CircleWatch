@@ -22,6 +22,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,12 +55,23 @@ internal const val PLAYER_LYRICS_PAGE = 2
 
 @Composable internal fun WatchPlayerPager(
     state: PagerState, enabled: Boolean, modifier: Modifier = Modifier,
+    keepPages: Boolean = false,
     content: @Composable PagerScope.(Int) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val threshold = with(LocalDensity.current) { 28.dp.toPx() }
+    // Keep just the visible rows of the two other pages warm after entry.
+    val retained = remember(state, keepPages) { mutableIntStateOf(0) }
+    LaunchedEffect(state, keepPages) {
+        if (keepPages) {
+            delay(480)
+            while (state.isScrollInProgress) delay(80)
+            retained.intValue = 2
+        }
+    }
     HorizontalPager(
         state = state,
+        beyondViewportPageCount = retained.intValue,
         modifier = modifier.testTag("player-pages").pointerInput(state, enabled, threshold) {
             if (!enabled) return@pointerInput
             awaitEachGesture {

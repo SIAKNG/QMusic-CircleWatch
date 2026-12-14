@@ -29,11 +29,12 @@ class PlayerSeekingComposeTest {
         compose.setContent {
             QMusicWatchTheme(uiSize = "standard", pureBlack = true) {
                 val pager = rememberPlayerPagerState()
-                WatchPlayerPager(pager, true, Modifier.fillMaxSize()) { page ->
+                WatchPlayerPager(pager, true, Modifier.fillMaxSize(), keepPages = true) { page ->
                     Box(Modifier.fillMaxSize()) { Text(when (page) { PLAYER_QUEUE_PAGE -> "播放列表"; PLAYER_CONTROLS_PAGE -> "播放器"; else -> "歌词" }) }
                 }
             }
         }
+        compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("播放器").assertIsDisplayed()
         compose.onNodeWithTag("player-pages").performTouchInput { swipeRight() }
         compose.onNodeWithText("播放列表").assertIsDisplayed()

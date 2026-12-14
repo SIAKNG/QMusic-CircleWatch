@@ -117,7 +117,8 @@ import com.ronan.qmusicwatch.download.cachedTrack
 import com.ronan.qmusicwatch.data.AppLog
 import com.ronan.qmusicwatch.lyrics.LyricLine
 import com.ronan.qmusicwatch.lyrics.activeLyricIndex
-import com.ronan.qmusicwatch.lyrics.lyricRenderProgress
+import com.ronan.qmusicwatch.lyrics.hasWordTiming
+import com.ronan.qmusicwatch.lyrics.timedLyricProgress
 import com.ronan.qmusicwatch.model.*
 import com.ronan.qmusicwatch.network.*
 import com.ronan.qmusicwatch.performance.FramePerformanceMonitor
@@ -715,8 +716,10 @@ class MainActivity : ComponentActivity() {
                     playbackLoading = pageState.playbackLoading,
                     profile = pageState.profile,
                     profileLoaded = pageState.profileLoaded,
-                    playlists = writablePlaylists(pageState.library?.playlists.orEmpty()),
-                    liked = pageState.library?.liked?.any { it.id == displayedTrack?.id } == true,
+                    playlists = remember(pageState.library?.playlists) { writablePlaylists(pageState.library?.playlists.orEmpty()) },
+                    liked = remember(pageState.library?.liked, displayedTrack?.id) {
+                        pageState.library?.liked?.any { it.id == displayedTrack?.id } == true
+                    },
                     showVolumePanel = playerVolumePanel,
                     onVolumePanelChange = { playerVolumePanel = it },
                     onBack = { nav.popBackStack() },
@@ -887,7 +890,8 @@ class MainActivity : ComponentActivity() {
     val pager = rememberPagerState(initialPage = initialPage) { 2 }
     var dailyOffset by remember { mutableIntStateOf(0) }
     val daily = state.home?.daily.orEmpty()
-    val shown = dailyBatch(daily, dailyOffset, dailyCount)
+    val shown = remember(daily, dailyOffset, dailyCount) { dailyBatch(daily, dailyOffset, dailyCount) }
+    val writable = remember(state.library?.playlists) { writablePlaylists(state.library?.playlists.orEmpty()) }
     LaunchedEffect(pager.settledPage, state.sessionLoaded, vm.signedIn, state.profileLoaded, state.library, state.recentLoaded) {
         if (pager.settledPage == 1 && vm.signedIn) {
             if (!state.profileLoaded) vm.loadProfile()
@@ -899,6 +903,7 @@ class MainActivity : ComponentActivity() {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 0) { page ->
             if (page == 0) WatchLazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = dimensions.screenPadding),
+                state = rememberWatchListState(home = true),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(dimensions.itemSpacing),
             ) {
@@ -919,9 +924,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (vm.signedIn) item { SettingsModule("离线缓存", null, Icons.Default.Download) { nav.navigate("downloads") } }
                 item { WatchSectionHeader("每日推荐", action = "换一换") { if (daily.isNotEmpty()) dailyOffset = (dailyOffset + dailyCount) % daily.size } }
-                items(shown, key = { it.id }) { TrackRow(it, vm, queue = shown, playlists = writablePlaylists(state.library?.playlists.orEmpty())) }
+                items(shown, key = { it.id }, contentType = { "track" }) { TrackRow(it, vm, queue = shown, playlists = writable) }
             } else WatchLazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = dimensions.screenPadding),
+                state = rememberWatchListState(home = true),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(dimensions.itemSpacing),
             ) {
@@ -1198,7 +1204,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
         LibrarySection.Collected -> "收藏歌单"
     }
     val likedTracks = state.library?.liked.orEmpty()
-    val listState = rememberLazyListState()
+    val listState = rememberWatchListState()
     val locate = if (section == LibrarySection.Liked) trackLocationAction(listState, likedTracks, state.currentTrack?.id, 1) else null
     WatchLazyColumn(
         Modifier.fillMaxSize().padding(horizontal = dimensions.screenPadding),
@@ -1291,7 +1297,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
 }
 
 @Composable internal fun TrackListScreen(title: String, tracks: List<Track>, playlists: List<MusicCollection>, vm: AppViewModel, currentTrackId: String? = null, onBack: () -> Unit) {
-    val listState = rememberLazyListState()
+    val listState = rememberWatchListState()
     val locate = trackLocationAction(listState, tracks, currentTrackId, 1)
     WatchLazyColumn(Modifier.fillMaxSize().padding(horizontal = LocalWatchDimensions.current.screenPadding),
         state = listState, pinnedTitle = title, onPinnedBack = onBack, pinnedAction = locate) {
@@ -1408,7 +1414,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
     var duration by remember(track.id) { mutableLongStateOf(0L) }
     var playing by remember(track.id) { mutableStateOf(false) }
     val hasTimeline = remember(lyrics) { lyrics.any { it.timeMs >= 0 } }
-    val active by remember(lyrics, lyricOffset) { derivedStateOf { activeLyricIndex(lyrics, position + lyricOffset) } }
+    val active by remember(track.id, lyrics, lyricOffset) { derivedStateOf { activeLyricIndex(lyrics, position + lyricOffset) } }
     val hasTranslation = remember(lyrics) { lyrics.any { !it.translation.isNullOrBlank() } }
     val (renderOriginal, renderTranslation) = lyricLayers(showOriginal, showTranslation, hasTranslation)
     val lyricSp = when (lyricSize) { "small" -> 15f; "large" -> 19f; else -> 17f }
@@ -1432,11 +1438,8 @@ private fun decodeServerQrImage(value: String) = runCatching {
     val centeredLyricIndex by remember(listState) {
         derivedStateOf {
             val layout = listState.layoutInfo
-            lyricIndexClosestToCenter(
-                layout.viewportStartOffset,
-                layout.viewportEndOffset,
-                layout.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) },
-            )
+            val center = (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
+            layout.visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2f - center) }?.index ?: -1
         }
     }
     // During automatic playback, avoid observing layoutInfo. That observation
@@ -1617,7 +1620,8 @@ private fun decodeServerQrImage(value: String) = runCatching {
             centerLyrics -> 8.dp
             else -> 12.dp
         }
-        WatchPlayerPager(state = pager, modifier = Modifier.fillMaxSize(), enabled = !locked && !showVolumePanel) { page ->
+        WatchPlayerPager(state = pager, modifier = Modifier.fillMaxSize(), enabled = !locked && !showVolumePanel,
+            keepPages = dimensions.isRound && !lowPowerPlayer) { page ->
             if (page == PLAYER_QUEUE_PAGE) {
                 val queue by vm.queue.collectAsStateWithLifecycle()
                 val index by vm.queueIndex.collectAsStateWithLifecycle()
@@ -1663,7 +1667,8 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                 val motionDuration = if (lyricAnimation == "off") 0 else 200
                                 // Playback emphasis is independent of manual browse focus.
                                 val emphasizeLine = !hasTimeline || isPlaybackLine
-                                val karaokeProgress = if (isPlaybackLine) lyricRenderProgress(line, position + lyricOffset) else null
+                                val timed = isPlaybackLine && remember(line) { hasWordTiming(line) }
+                                val karaokeProgress = if (timed) timedLyricProgress(line, position + lyricOffset) else null
                                 val seek = {
                                     if (line.timeMs >= 0) {
                                         lyricHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1713,8 +1718,8 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                                 else -> WatchTextSecondary
                                             },
                                             renderProgress = karaokeProgress,
-                                            wordTimedLine = if (isPlaybackLine) line else null,
-                                            playbackPositionMs = if (isPlaybackLine) position + lyricOffset else 0L,
+                                            wordTimedLine = if (timed) line else null,
+                                            playbackPositionMs = if (timed) position + lyricOffset else 0L,
                                             playing = isPlaybackLine && playing && pager.currentPage == PLAYER_LYRICS_PAGE,
                                             lowPower = lowPowerPlayer,
                                             centered = centerLyrics,
@@ -1758,10 +1763,12 @@ private fun decodeServerQrImage(value: String) = runCatching {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                         ) {
-                            Text(track.title, Modifier.fillMaxWidth().padding(horizontal = 36.dp).basicMarquee(iterations = Int.MAX_VALUE),
+                            val marquee = if (pager.settledPage == PLAYER_CONTROLS_PAGE && !showVolumePanel)
+                                Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                            Text(track.title, Modifier.fillMaxWidth().padding(horizontal = 36.dp).then(marquee),
                                 textAlign = TextAlign.Center, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(track.artists.joinToString(" / "), Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE), color = WatchTextSecondary,
+                            Text(track.artists.joinToString(" / "), Modifier.fillMaxWidth().then(marquee), color = WatchTextSecondary,
                                 textAlign = TextAlign.Center, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 WatchIconButton(Icons.Default.SkipPrevious, "上一首", buttonSize = 40.dp, onClick = vm::skipPrevious)
@@ -1783,7 +1790,10 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                 }
                                 WatchIconButton(Icons.Default.SkipNext, "下一首", buttonSize = 40.dp, onClick = vm::skipNext)
                             }
-                            Text("${lyricTime(seekPreview?.targetMs ?: position)} / ${lyricTime(duration)}", color = WatchTextSecondary, fontSize = 10.sp)
+                            val clock by remember(track.id, seekPreview?.targetMs) {
+                                derivedStateOf { (seekPreview?.targetMs ?: position) / 1000L }
+                            }
+                            Text("${lyricTime(clock * 1000L)} / ${lyricTime(duration)}", color = WatchTextSecondary, fontSize = 10.sp)
                             PlayerQuickActions(
                                 liked = effectiveLiked,
                                 onLike = {
@@ -2186,7 +2196,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
 
 @Composable internal fun DetailScreen(detail: CollectionDetail?, editableDirectoryId: String?, loading: Boolean, error: String?, playlists: List<MusicCollection>, vm: AppViewModel, onBack: () -> Unit, loadedCount: Int = 0, currentTrackId: String? = null) {
     val tracks = detail?.tracks.orEmpty()
-    val listState = rememberLazyListState()
+    val listState = rememberWatchListState()
     val locate = trackLocationAction(listState, tracks, currentTrackId, if (!loading && error != null) 2 else 1)
     WatchLazyColumn(Modifier.fillMaxSize().padding(horizontal = LocalWatchDimensions.current.screenPadding),
         state = listState, contentPadding = PaddingValues(bottom = 8.dp),
@@ -2661,35 +2671,34 @@ private fun formatFileSize(bytes: Long): String = when {
     var selectedLike by remember(track.id) { mutableStateOf<Boolean?>(null) }
     var likePending by remember(track.id) { mutableStateOf(false) }
     val effectiveLiked = selectedLike ?: liked
-    Surface(
-        onClick = { vm.requestPlay(track, sourceQueue = queue) },
-        modifier = Modifier.fillMaxWidth().height(dimensions.trackRowHeight),
-        shape = CircleShape,
-        color = WatchSurface,
+    Row(
+        Modifier.fillMaxWidth().height(dimensions.trackRowHeight)
+            .clip(CircleShape).background(WatchSurface)
+            .clickable { vm.requestPlay(track, sourceQueue = queue) }
+            .padding(horizontal = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                model = artworkRequest,
-                contentDescription = null,
-                modifier = Modifier.size(dimensions.artworkSize).clip(CircleShape).background(WatchSurfaceRaised),
-                contentScale = ContentScale.Crop,
-            )
-            Spacer(Modifier.width(7.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(track.title, Modifier.weight(1f, fill = false)
-                        .then(if (current) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
-                        color = if (current) WatchAccent else Color.Unspecified,
-                        fontSize = dimensions.bodySp.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (track.requiresVip) { Spacer(Modifier.width(4.dp)); Text("VIP", color = WatchVip, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
-                    if (effectiveLiked) { Spacer(Modifier.width(4.dp)); Icon(Icons.Default.Favorite, null, Modifier.size(12.dp), tint = WatchLike) }
-                }
-                Text(track.artists.joinToString(" / "),
-                    modifier = if (current) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
-                    color = WatchTextSecondary, fontSize = dimensions.secondarySp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        AsyncImage(
+            model = artworkRequest,
+            contentDescription = null,
+            modifier = Modifier.size(dimensions.artworkSize).clip(CircleShape).background(WatchSurfaceRaised),
+            contentScale = ContentScale.Crop,
+        )
+        Spacer(Modifier.width(7.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(track.title, Modifier.weight(1f, fill = false)
+                    .then(if (current) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
+                    color = if (current) WatchAccent else WatchTextPrimary,
+                    fontSize = dimensions.bodySp.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (track.requiresVip) { Spacer(Modifier.width(4.dp)); Text("VIP", color = WatchVip, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+                if (effectiveLiked) { Spacer(Modifier.width(4.dp)); Icon(Icons.Default.Favorite, null, Modifier.size(12.dp), tint = WatchLike) }
             }
-            WatchIconButton(Icons.Default.MoreVert, "更多") { menu = true }
+            Text(track.artists.joinToString(" / "),
+                modifier = if (current) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
+                color = WatchTextSecondary, fontSize = dimensions.secondarySp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        WatchIconButton(Icons.Default.MoreVert, "更多") { menu = true }
     }
     if (menu) WatchDialog(
         onDismissRequest = { menu = false },
@@ -2746,7 +2755,7 @@ private fun formatFileSize(bytes: Long): String = when {
     val selectedIds = remember { mutableStateListOf<String>() }
     val library = state.library
     LaunchedEffect(state.queueImportTitle) { selectedIds.clear() }
-    val listState = rememberLazyListState()
+    val listState = rememberWatchListState()
     val haptics = LocalHapticFeedback.current
     val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
         workingEntries = moveQueueEntry(workingEntries, from.index - 2, to.index - 2)
@@ -2773,11 +2782,12 @@ private fun formatFileSize(bytes: Long): String = when {
             WatchIconButton(Icons.Default.MoreVert, "播放列表操作", buttonSize = 28.dp) { queueMenu = true }
         }
     }
-    val shown = remember(workingEntries, query) {
-        workingEntries.withIndex().filter { indexed ->
-            query.isBlank() ||
-                indexed.value.track.title.contains(query, true) ||
-                indexed.value.track.artists.any { artist -> artist.contains(query, true) }
+    // Capture one immutable order for count, keys and rows during drag updates.
+    val entries = workingEntries
+    val shown = remember(entries, query) {
+        if (query.isBlank()) null else entries.indices.filter { i ->
+            val track = entries[i].track
+            track.title.contains(query, true) || track.artists.any { artist -> artist.contains(query, true) }
         }
     }
     val queueRowHeight = (dimensions.trackRowHeight - 4.dp).coerceAtLeast(40.dp)
@@ -2806,7 +2816,7 @@ private fun formatFileSize(bytes: Long): String = when {
                 ) {
                     Text("播放列表为空", color = WatchTextSecondary, fontSize = dimensions.bodySp.sp)
                 }
-            } else if (shown.isEmpty()) item {
+            } else if (shown != null && shown.isEmpty()) item {
                 Box(
                     Modifier.fillParentMaxHeight().fillMaxWidth(),
                     contentAlignment = Alignment.Center,
@@ -2814,9 +2824,10 @@ private fun formatFileSize(bytes: Long): String = when {
                     Text("没有匹配的歌曲", color = WatchTextSecondary, fontSize = dimensions.bodySp.sp)
                 }
             }
-            items(shown, key = { it.value.stableKey }) { indexed ->
-                val index = indexed.index
-                val entry = indexed.value
+            items(shown?.size ?: entries.size,
+                key = { entries[shown?.get(it) ?: it].stableKey }, contentType = { "queue-track" }) { row ->
+                val index = shown?.get(row) ?: row
+                val entry = entries[index]
                 val track = entry.track
                 ReorderableItem(reorderableState, key = entry.stableKey) { dragging ->
                     val elevation by animateDpAsState(
@@ -2883,7 +2894,7 @@ private fun formatFileSize(bytes: Long): String = when {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     track.title,
-                                    modifier = if (track.id == currentTrackId) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
+                                    modifier = if (requestCrownFocus && track.id == currentTrackId) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
                                     color = if (track.id == currentTrackId) WatchAccent else WatchTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -2891,7 +2902,7 @@ private fun formatFileSize(bytes: Long): String = when {
                                 )
                                 Text(
                                     track.artists.joinToString(" / "),
-                                    modifier = if (track.id == currentTrackId) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
+                                    modifier = if (requestCrownFocus && track.id == currentTrackId) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
                                     color = WatchTextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,

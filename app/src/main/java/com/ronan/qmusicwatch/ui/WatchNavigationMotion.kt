@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -39,10 +40,17 @@ internal fun NavGraphBuilder.watchDestination(route: String, content: @Composabl
 
 /** Read animation frames only in the layer, keeping list item measurement stable. */
 @Composable
-internal fun Modifier.watchPressFeedback(source: InteractionSource): Modifier {
+internal fun Modifier.watchPressFeedback(source: InteractionSource, clipCapsule: Boolean = false): Modifier {
     val pressed = source.collectIsPressedAsState()
     val scale = animateFloatAsState(if (pressed.value) .98f else 1f,
         tween(if (pressed.value) 55 else 95, easing = FastOutSlowInEasing), label = "navigationPress")
+    // Reuse the row's existing clipping layer through the entire press.
+    if (clipCapsule) return graphicsLayer {
+        clip = true
+        shape = CircleShape
+        scaleX = scale.value
+        scaleY = scale.value
+    }
     val drawingLayerActive by remember(source) {
         derivedStateOf { pressed.value || scale.value != 1f }
     }

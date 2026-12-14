@@ -321,14 +321,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val generation = sessionGeneration
             val owner = accountId
             val rawSnapshot = graph.settings.playbackSnapshot.first()
-            val snapshot = withContext(Dispatchers.Default) {
-                runCatching { json.decodeFromString<PlaybackSnapshot>(rawSnapshot) }.getOrNull()
-            }
+            val snapshot = decodeQueueSnapshot(rawSnapshot)
             snapshot?.takeIf {
                 it.belongsToAccount(owner) && generation == sessionGeneration &&
                     playJob?.isActive != true && _state.value.currentTrack == null
             }?.let { snapshot ->
-                _queue.value = snapshot.queue.distinctBy(Track::id)
+                _queue.value = snapshot.queue
                 _queueReversed.value = snapshot.queueReversed
                 restoredPlayback = snapshot
                 lastStreamUrl = snapshot.streamUrl
@@ -369,7 +367,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (generation == sessionGeneration) loadProfile(force = true)
             }
         }
-        viewModelScope.launch { while (isActive) { delay(10_000); if (_state.value.currentTrack != null) persistSnapshot() } }
+        // PlaybackService checkpoints the position while audio is playing.
+        // Queue changes, pauses and seeks still save immediately below.
         viewModelScope.launch {
             // Control-plane data is useful, but it should not compete with the
             // first home composition or the initial media-controller handshake.
@@ -452,6 +451,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         awaitingServiceRecoveryMediaId = null
     }
 
+    private suspend fun decodeQueueSnapshot(raw: String): PlaybackSnapshot? = withContext(Dispatchers.Default) {
+        runCatching { json.decodeFromString<PlaybackSnapshot>(raw) }.getOrNull()?.let {
+            it.copy(queue = it.queue.distinctBy(Track::id))
+        }
+    }
+
     private fun handleMediaItemChanged(mediaId: String, uri: String) {
         if (mediaId.isBlank() || uri.isBlank()) return
         restoredPlayback = null
@@ -461,18 +466,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val snapshot = withTimeoutOrNull(2_000L) {
                     graph.settings.playbackSnapshot.mapNotNull { value ->
-                        runCatching {
-                            json.decodeFromString<PlaybackSnapshot>(value)
-                        }.getOrNull()?.takeIf {
+                        decodeQueueSnapshot(value)?.takeIf {
                             it.belongsToAccount(accountId) &&
                                 it.track?.id == mediaId &&
                                 it.streamUrl == uri &&
                                 (uri.startsWith("file:") || it.streamExpiresAt > 0L)
                         }
                     }.first()
-                } ?: runCatching {
-                    json.decodeFromString<PlaybackSnapshot>(graph.settings.playbackSnapshot.first())
-                }.getOrNull()?.takeIf { it.belongsToAccount(accountId) && it.track?.id == mediaId }
+                } ?: decodeQueueSnapshot(graph.settings.playbackSnapshot.first())?.takeIf { it.belongsToAccount(accountId) && it.track?.id == mediaId }
                 if (graph.playback.currentMediaId() != mediaId || graph.playback.currentUri() != uri) return@launch
                 val previousUri = lastStreamUrl
                 val matchingSnapshot = snapshot?.takeIf { it.streamUrl == uri }
@@ -497,8 +498,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         qualitySwitchJob?.cancel(); qualitySwitchJob = null
         viewModelScope.launch {
-            val snapshot = runCatching { json.decodeFromString<PlaybackSnapshot>(graph.settings.playbackSnapshot.first()) }.getOrNull()
-            val snapshotQueue = snapshot?.takeIf { it.belongsToAccount(accountId) }?.queue.orEmpty().distinctBy(Track::id)
+            val snapshot = decodeQueueSnapshot(graph.settings.playbackSnapshot.first())?.takeIf { it.belongsToAccount(accountId) }
+            val snapshotQueue = snapshot?.queue.orEmpty()
             val track = _queue.value.firstOrNull { it.id == mediaId }
                 ?: snapshot?.track?.takeIf { it.id == mediaId }
                 ?: snapshotQueue.firstOrNull { it.id == mediaId }

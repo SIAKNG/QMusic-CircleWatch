@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal const val CROWN_SEEK_STEP_MS = 3_000L
+internal const val CROWN_SEEK_STEP_MS = 5_000L
+private const val SEEK_DETENT_MIN_MS = 220L
+private const val SEEK_CONTINUOUS_GAP_MS = 360L
 internal const val CROWN_SEEK_IDLE_MS = 2_000L
 
 internal data class SeekPlayback(
@@ -25,11 +27,13 @@ internal class CrownSeekSteps {
     private var direction = 0
     private var acceptedAt: Long? = null
     private var reverseAt: Long? = null
+    private var lastSignalAt: Long? = null
+    private var streak = 0
 
     fun offer(pixels: Float, now: Long): Int {
         if (!pixels.isFinite() || abs(pixels) < 5f) return 0
         val elapsed = acceptedAt?.let { now - it }
-        if (elapsed != null && elapsed < 0L) return 0
+        if (lastSignalAt?.let { now < it } == true) return 0
         val next = if (pixels > 0) 1 else -1
         val reversing = direction != 0 && next != direction
         if (reversing && elapsed != null && elapsed < 180L) {
@@ -38,15 +42,21 @@ internal class CrownSeekSteps {
             if (now - started < 60L || elapsed < 120L) return 0
         } else if (!reversing) {
             reverseAt = null
-            // One fine step per accepted detent; never multiply a fast packet.
-            // Higher cadence still seeks faster, capped at about 14 seconds/s.
-            if (elapsed != null && elapsed < 220L) return 0
+            // A coalesced packet keeps a turn continuous but never counts as
+            // another detent. A large axis delta alone cannot activate fast seek.
+            if (elapsed != null && elapsed < SEEK_DETENT_MIN_MS) {
+                lastSignalAt = now
+                return 0
+            }
         }
+        val continuous = !reversing && lastSignalAt?.let { now - it <= SEEK_CONTINUOUS_GAP_MS } == true
+        streak = if (continuous) minOf(streak + 1, 3) else 1
+        lastSignalAt = now
         direction = next; acceptedAt = now; reverseAt = null
-        return next
+        return if (streak >= 3) 2 * next else next
     }
 
-    fun clear() { direction = 0; acceptedAt = null; reverseAt = null }
+    fun clear() { direction = 0; acceptedAt = null; reverseAt = null; lastSignalAt = null; streak = 0 }
 }
 
 /** Preview without decoding on every detent; commit only after the idle interval. */
@@ -77,10 +87,12 @@ internal class CrownSeekController(
         if (previous == null || previous.committing) { pause(); pauseGeneration = snapshot().pauseGeneration }
         val target = ((previous?.targetMs ?: current.positionMs) + segments * CROWN_SEEK_STEP_MS)
             .coerceIn(0L, current.durationMs)
-        _preview.value = CrownSeekPreview(trackId, target, current.durationMs)
+        if (previous == null || previous.committing || previous.targetMs != target || previous.durationMs != current.durationMs) {
+            _preview.value = CrownSeekPreview(trackId, target, current.durationMs)
+        }
         idleJob?.cancel()
         idleJob = scope.launch { delay(idleMs); idleJob = null; finish() }
-        return true
+        return segments != 0
     }
 
     fun finish() {

@@ -96,7 +96,6 @@ fun WatchMiniPlayer(
                 val child = measurable.measure(Constraints.fixed(width, height))
                 layout(width, height) { child.place(0, 0) }
             }
-                .clip(CircleShape)
                 .testTag(if (collapsed) "mini-player-collapsed" else "mini-player-expanded")
                 .clickable(role = Role.Button) {
                     if (collapsed) controller.expand() else onOpenPlayer()
@@ -141,12 +140,13 @@ fun WatchMiniPlayer(
                 AlbumProgressRing(artwork, progressProvider ?: { fraction },
                     Modifier.offset {
                         val amount = morph.value.coerceIn(0f, 1f)
-                        IntOffset(lerp(7.dp, 0.dp, amount).roundToPx(),
-                            ((lerp(expandedHeight, 44.dp, amount) - lerp(expandedArtwork, 44.dp, amount)) / 2).roundToPx())
-                    }.layout { measurable, _ ->
-                        val side = lerp(expandedArtwork, 44.dp, morph.value.coerceIn(0f, 1f)).roundToPx()
-                        val child = measurable.measure(Constraints.fixed(side, side))
-                        layout(side, side) { child.place(0, 0) }
+                        IntOffset(lerp(7.dp + (expandedArtwork - 44.dp) / 2, 0.dp, amount).roundToPx(),
+                            ((lerp(expandedHeight, 44.dp, amount) - 44.dp) / 2).roundToPx())
+                    }.requiredSize(44.dp).graphicsLayer {
+                        // Leave image decoding and measurement at the largest size.
+                        val side = lerp(expandedArtwork, 44.dp, morph.value.coerceIn(0f, 1f))
+                        scaleX = side / 44.dp
+                        scaleY = scaleX
                     }.testTag("mini-player-artwork"), accent, loading)
             }
         }

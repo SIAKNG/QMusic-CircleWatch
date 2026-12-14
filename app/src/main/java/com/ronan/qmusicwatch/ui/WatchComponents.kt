@@ -87,7 +87,7 @@ fun WatchIconButton(
         modifier = modifier
             .size(buttonSize ?: dimensions.touchTarget)
             .clip(CircleShape)
-            .background(containerColor, CircleShape)
+            .background(containerColor)
             .then(if (onLongClick == null) Modifier.clickable(role = Role.Button, onClick = onClick)
                 else Modifier.combinedClickable(
                 role = Role.Button,
@@ -232,9 +232,9 @@ fun WatchListRow(
     val rowModifier = modifier
         .fillMaxWidth()
         .heightIn(min = dimensions.trackRowHeight)
-        .then(if (interaction != null) Modifier.watchPressFeedback(interaction) else Modifier)
-        .clip(CircleShape)
-        .background(WatchSurface, CircleShape)
+        .then(if (interaction != null) Modifier.watchPressFeedback(interaction, clipCapsule = true)
+              else Modifier.clip(CircleShape))
+        .background(WatchSurface)
         .then(if (onClick != null && interaction != null) Modifier.clickable(
             interactionSource = interaction, indication = LocalIndication.current, onClick = onClick) else Modifier)
         .padding(horizontal = if (dimensions.isRound) 12.dp else 8.dp, vertical = if (dimensions.isRound) 8.dp else 0.dp)
