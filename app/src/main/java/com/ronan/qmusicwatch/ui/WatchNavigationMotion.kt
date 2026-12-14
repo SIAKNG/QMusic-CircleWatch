@@ -34,7 +34,10 @@ internal object WatchNavigationMotion {
 /** Opaque content lets the stationary parent be revealed without text ghosting. */
 internal fun NavGraphBuilder.watchDestination(route: String, content: @Composable (NavBackStackEntry) -> Unit) {
     composable(route) { entry ->
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content(entry) }
+        // The app theme already fills the base page, and the player draws black.
+        val background = if (route == "home" || route == "player") Modifier
+            else Modifier.background(MaterialTheme.colorScheme.background)
+        Box(Modifier.fillMaxSize().then(background)) { content(entry) }
     }
 }
 

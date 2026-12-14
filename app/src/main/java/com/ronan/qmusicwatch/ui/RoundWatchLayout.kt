@@ -28,6 +28,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -123,6 +127,11 @@ private fun Modifier.roundListItem(
     )
     scaleX = scale
     scaleY = scale
+    // Cache only visible, ordinary-sized rows. Large panels and distant
+    // prefetched items should never hold an extra screen-sized texture.
+    if (item != null && size.height <= diameter * .5f) {
+        compositingStrategy = CompositingStrategy.Offscreen
+    }
 }
 
 private class CrownViewport { var bounds: Rect? = null }
@@ -154,15 +163,76 @@ private class RoundListScope(
     }
 }
 
-/** Bounded by screen distance even for large libraries. The two short home
- * lists can retain their headers and last screen of rows for rapid reversals. */
+/** The two home lists contain at most ten recommendations and a few actions.
+ * Measure each row once. Scrolling only translates the column and scales existing
+ * layers, with no lazy subcomposition or per-frame search through layoutInfo.
+ * Unbounded collections continue to use WatchLazyColumn below. */
+@Composable
+internal fun WatchHomeColumn(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val dims = LocalWatchDimensions.current
+    val config = LocalConfiguration.current
+    val scroll = rememberScrollState()
+    val mini = LocalMiniPlayerController.current
+    LaunchedEffect(scroll, mini) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { if (it) mini?.onListScrollStarted() }
+    }
+    val focus = remember { FocusRequester() }
+    val crown = rememberCrownScroll(scroll, active && dims.isRound)
+    val view = LocalView.current
+    @android.annotation.SuppressLint("ContextCastToActivity")
+    val activity = LocalContext.current as? MainActivity
+    DisposableEffect(active, dims.isRound, activity, crown, view) {
+        val handler: (Float, Long) -> Boolean = crown::offer
+        if (active && dims.isRound) {
+            activity?.registerListCrownHandler(handler) { view.hasWindowFocus() }
+        }
+        onDispose { activity?.removeListCrownHandler(handler) }
+    }
+    LaunchedEffect(active, dims.isRound) {
+        if (active && dims.isRound) focus.requestFocus()
+    }
+    val input = if (!dims.isRound) Modifier else Modifier.focusRequester(focus)
+        .onRotaryScrollEvent { crown.offer(it.verticalScrollPixels, it.uptimeMillis) }.focusable()
+    Layout(
+        content = content,
+        modifier = modifier.fillMaxSize().then(input).verticalScroll(scroll),
+    ) { measurables, constraints ->
+        val diameter = minOf(config.screenWidthDp, config.screenHeightDp).dp.toPx()
+        val top = if (dims.isRound) (diameter * .15f).roundToInt() else 4.dp.roundToPx()
+        val bottom = if (dims.isRound) (diameter * .34f).roundToInt() else 14.dp.roundToPx()
+        val gap = dims.itemSpacing.roundToPx()
+        val rowConstraints = constraints.copy(minHeight = 0, minWidth = constraints.maxWidth)
+        val rows = measurables.map { it.measure(rowConstraints) }
+        val height = top + rows.sumOf { it.height } + gap * (rows.size - 1).coerceAtLeast(0) + bottom
+        layout(constraints.maxWidth, height.coerceAtLeast(constraints.minHeight)) {
+            var y = top
+            for (row in rows) {
+                val center = y + row.height / 2f
+                if (!dims.isRound) row.place(0, y)
+                else row.placeWithLayer(0, y) {
+                    val mid = center - scroll.value
+                    val visible = mid + size.height / 2f > 0f && mid - size.height / 2f < diameter
+                    val scale = if (visible) roundItemScale(size.width, size.height, mid, diameter) else .3f
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = if (visible) 1f else 0f
+                    // Keep the row contents stable as the column moves.
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+                y += row.height + gap
+            }
+        }
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun rememberWatchListState(home: Boolean = false): LazyListState {
-    val window = remember(home) {
-        if (home) LazyLayoutCacheWindow(224.dp, 352.dp)
-        else LazyLayoutCacheWindow(96.dp, 144.dp)
-    }
+internal fun rememberWatchListState(): LazyListState {
+    val window = remember { LazyLayoutCacheWindow(96.dp, 144.dp) }
     return rememberLazyListState(cacheWindow = window)
 }
 

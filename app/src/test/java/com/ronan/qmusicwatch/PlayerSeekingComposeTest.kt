@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -24,6 +25,29 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PlayerSeekingComposeTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun retainedPagesMoveTogetherWithoutAnEmptyGap() {
+        compose.setContent {
+            val pager = rememberPlayerPagerState()
+            WatchPlayerPager(pager, true, Modifier.fillMaxSize(), keepPages = true) { page ->
+                Box(Modifier.fillMaxSize().testTag("panel-$page"))
+            }
+        }
+        compose.mainClock.advanceTimeBy(800)
+        compose.mainClock.autoAdvance = false
+        val pager = compose.onNodeWithTag("player-pages")
+        pager.performTouchInput { swipeLeft() }
+        compose.mainClock.advanceTimeBy(96)
+        compose.waitForIdle()
+        val from = compose.onNodeWithTag("panel-1").getUnclippedBoundsInRoot()
+        val to = compose.onNodeWithTag("panel-2").getUnclippedBoundsInRoot()
+        assertTrue("Expected a partial translation, got $from", from.left < 0.dp && from.right > 0.dp)
+        assertEquals(from.right.value, to.left.value, 1f)
+        compose.mainClock.advanceTimeBy(300)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithTag("panel-2").assertIsDisplayed()
+        compose.onNodeWithTag("panel-1").assertIsNotDisplayed()
+    }
 
     @Test fun queueIsOnTheLeftAndLyricsRemainOnTheRightIncludingEdgeSwipes() {
         compose.setContent {

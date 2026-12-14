@@ -2,6 +2,8 @@ package com.ronan.qmusicwatch
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.Text
@@ -43,6 +45,61 @@ import java.io.File
 class RoundComposeRegressionTest {
     @get:Rule val compose = createComposeRule()
     private var previewView: View? = null
+
+    @Test fun preloadedHomePageCannotStealFocusAndReturningPreservesScroll() {
+        val mini = MiniPlayerController()
+        compose.setContent {
+            QMusicWatchTheme("compact", true) {
+                val pager = rememberPagerState { 2 }
+                CompositionLocalProvider(LocalMiniPlayerController provides mini) {
+                    HorizontalPager(pager, Modifier.fillMaxSize().testTag("home-pages"), beyondViewportPageCount = 1) { page ->
+                        WatchHomeColumn(pager.settledPage == page, Modifier.watchPageLayer(pager)) {
+                            repeat(10) { index -> WatchListRow("Page $page item $index") }
+                        }
+                    }
+                }
+            }
+        }
+        val home = compose.onNodeWithTag("home-pages")
+        compose.onNodeWithText("Page 0 item 0").assertIsDisplayed()
+        home.performTouchInput { swipeUp() }
+        compose.runOnIdle { assertTrue(mini.collapsed) }
+        compose.onNodeWithText("Page 0 item 0").assertIsNotDisplayed()
+        home.performTouchInput { swipeLeft() }
+        compose.onNodeWithText("Page 1 item 0").assertIsDisplayed()
+        home.performTouchInput { swipeRight() }
+        compose.onNodeWithText("Page 0 item 0").assertIsNotDisplayed()
+        home.performTouchInput { swipeDown() }
+        compose.onNodeWithText("Page 0 item 0").assertIsDisplayed()
+    }
+
+    @Test fun shortHomeListScrollsWithoutRebuildingRowsAndKeepsTapTargets() {
+        val controller = MiniPlayerController()
+        var clicked = -1
+        var mounts = 0
+        compose.setContent {
+            QMusicWatchTheme("compact", true) {
+                CompositionLocalProvider(LocalMiniPlayerController provides controller) {
+                    WatchHomeColumn(active = true) {
+                        repeat(10) { index ->
+                            DisposableEffect(index) { mounts++; onDispose {} }
+                            WatchListRow("Home row $index", onClick = { clicked = index })
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Home row 0").assertIsDisplayed()
+        compose.onNodeWithText("Home row 9").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Home row 9").performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(9, clicked)
+            assertEquals(10, mounts)
+        }
+        compose.onNodeWithText("Home row 0").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Home row 0").performTouchInput { click() }
+        compose.runOnIdle { assertEquals(0, clicked); assertEquals(10, mounts) }
+    }
 
     @Test fun outgoingDiagnosticAndLogActionsAreDisabledWithoutClickHandlers() {
         compose.setContent {

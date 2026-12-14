@@ -11,6 +11,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animate
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -30,6 +32,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -53,6 +57,13 @@ internal const val PLAYER_LYRICS_PAGE = 2
 @Composable internal fun rememberPlayerPagerState(initialContentPage: Int = 0): PagerState =
     rememberPagerState(initialPage = (initialContentPage + 1).coerceIn(1, 2)) { 3 }
 
+/** Reuse each page's render layer while the pager translates it. Keep the
+ * layer live so artwork, playback state and press feedback still update. */
+internal fun Modifier.watchPageLayer(pager: PagerState): Modifier = graphicsLayer {
+    compositingStrategy = if (pager.isScrollInProgress) CompositingStrategy.Offscreen
+        else CompositingStrategy.Auto
+}
+
 @Composable internal fun WatchPlayerPager(
     state: PagerState, enabled: Boolean, modifier: Modifier = Modifier,
     keepPages: Boolean = false,
@@ -69,6 +80,9 @@ internal const val PLAYER_LYRICS_PAGE = 2
             retained.intValue = 2
         }
     }
+    // The three retained pages are already measured and placed. During a
+    // swipe animate only their translations, then update pager geometry once.
+    val shift = remember(state) { mutableFloatStateOf(0f) }
     HorizontalPager(
         state = state,
         beyondViewportPageCount = retained.intValue,
@@ -93,7 +107,22 @@ internal const val PLAYER_LYRICS_PAGE = 2
                             val target = (origin + step).coerceIn(0, state.pageCount - 1)
                             if (target != origin && state.settledPage == origin) {
                                 scope.launch {
-                                    state.animateScrollToPage(target, animationSpec = tween(170, easing = FastOutSlowInEasing))
+                                    val spec = tween<Float>(170, easing = FastOutSlowInEasing)
+                                    if (retained.intValue == 0) {
+                                        state.animateScrollToPage(target, animationSpec = spec)
+                                    } else if (!state.isScrollInProgress) {
+                                        state.scroll {
+                                            with(state) { updateTargetPage(target) }
+                                            try {
+                                                animate(0f, -step.toFloat(), animationSpec = spec) { value, _ ->
+                                                    shift.floatValue = value
+                                                }
+                                                with(state) { updateCurrentPage(target) }
+                                            } finally {
+                                                shift.floatValue = 0f
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -103,7 +132,14 @@ internal const val PLAYER_LYRICS_PAGE = 2
             }
         },
         userScrollEnabled = false,
-        pageContent = content,
+        pageContent = { page ->
+            val pageScope = this
+            Box(Modifier.graphicsLayer {
+                translationX = shift.floatValue * size.width
+                compositingStrategy = if (state.isScrollInProgress) CompositingStrategy.Offscreen
+                    else CompositingStrategy.Auto
+            }) { pageScope.content(page) }
+        },
     )
 }
 

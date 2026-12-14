@@ -451,6 +451,9 @@ class MainActivity : ComponentActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
         }
         setContent { QMusicLaunch() }
+        // The composed theme is opaque and supplies its own animated launch mark.
+        // Retire the system starting drawable after the first content frame.
+        window.decorView.postOnAnimation { window.setBackgroundDrawable(null) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -622,7 +625,8 @@ class MainActivity : ComponentActivity() {
         if (chrome.playEvent != 0L && autoOpenPlayer && chrome.currentTrack != null && backStack?.destination?.route != "player") nav.navigate("player") { launchSingleTop = true }
     }
     Scaffold(
-        containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         contentWindowInsets = WindowInsets.safeDrawing.only(
             WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
         ),
@@ -754,9 +758,7 @@ class MainActivity : ComponentActivity() {
                 AboutScreen(vm, chrome.updateState, startUpdate, requestUpdateInstall) { nav.popBackStack() }
             }
         }
-            key(currentRoute) {
-                OppoRoundClock(Modifier.align(Alignment.TopCenter))
-            }
+            OppoRoundClock(Modifier.align(Alignment.TopCenter))
             if (appDimensions.isRound && currentRoute !in setOf("player", "login")) {
                 MiniPlayer(chrome.currentTrack, vm, Modifier.align(Alignment.BottomCenter)) {
                     nav.navigate("player")
@@ -900,15 +902,21 @@ class MainActivity : ComponentActivity() {
         }
     }
     Box(Modifier.fillMaxSize()) {
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 0) { page ->
-            if (page == 0) WatchLazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = dimensions.screenPadding),
-                state = rememberWatchListState(home = true),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(dimensions.itemSpacing),
+        // Prepare the second short page after startup, without letting it claim
+        // focus or refresh the library until the user actually opens it.
+        var ready by remember { mutableStateOf(false) }
+        LaunchedEffect(pager) {
+            delay(650)
+            while (pager.isScrollInProgress) delay(80)
+            ready = true
+        }
+        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = if (ready) 1 else 0) { page ->
+            if (page == 0) WatchHomeColumn(
+                active = pager.settledPage == page,
+                modifier = Modifier.watchPageLayer(pager).padding(horizontal = dimensions.screenPadding),
             ) {
-                item { WatchSectionHeader("QMusic-CircleWatch") }
-                item {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { WatchSectionHeader("QMusic-CircleWatch") }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Surface(
                         onClick = { nav.navigate("search") },
                         modifier = Modifier.fillMaxWidth().height(dimensions.searchHeight),
@@ -922,16 +930,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (vm.signedIn) item { SettingsModule("离线缓存", null, Icons.Default.Download) { nav.navigate("downloads") } }
-                item { WatchSectionHeader("每日推荐", action = "换一换") { if (daily.isNotEmpty()) dailyOffset = (dailyOffset + dailyCount) % daily.size } }
-                items(shown, key = { it.id }, contentType = { "track" }) { TrackRow(it, vm, queue = shown, playlists = writable) }
-            } else WatchLazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = dimensions.screenPadding),
-                state = rememberWatchListState(home = true),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(dimensions.itemSpacing),
+                if (vm.signedIn) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SettingsModule("离线缓存", null, Icons.Default.Download) { nav.navigate("downloads") } }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { WatchSectionHeader("每日推荐", action = "换一换") { if (daily.isNotEmpty()) dailyOffset = (dailyOffset + dailyCount) % daily.size } }
+                shown.forEach { song -> key(song.id) { TrackRow(song, vm, queue = shown, playlists = writable) } }
+            } else WatchHomeColumn(
+                active = pager.settledPage == page,
+                modifier = Modifier.watchPageLayer(pager).padding(horizontal = dimensions.screenPadding),
             ) {
-                item {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
                         AccountAvatar(state.profile?.avatarUrl, vm.loginProvider, vm.accountId, 42.dp)
                         Spacer(Modifier.width(8.dp))
@@ -957,9 +963,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (!vm.signedIn) item { WatchPrimaryButton("扫码登录", Modifier.fillMaxWidth()) { nav.navigate("login") } }
+                if (!vm.signedIn) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { WatchPrimaryButton("扫码登录", Modifier.fillMaxWidth()) { nav.navigate("login") } }
                 else {
-                    item {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             LibraryStat("喜欢", state.library?.liked?.size ?: 0, Icons.Default.Favorite, WatchLike, loading = state.libraryLoading && state.library?.liked.isNullOrEmpty()) { nav.navigate(libraryRoute(LibrarySection.Liked)) }
                             LibraryStat("创建", state.library?.playlists?.count { it.owned != false } ?: 0, Icons.AutoMirrored.Filled.QueueMusic, WatchAccent) { nav.navigate(libraryRoute(LibrarySection.Created)) }
@@ -967,9 +973,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                item { SettingsModule("最近播放", null, Icons.Default.History) { nav.navigate("recent") } }
-                item { SettingsModule("离线缓存", null, Icons.Default.Download) { nav.navigate("downloads") } }
-                item { SettingsModule("设置", null, Icons.Default.Settings) { nav.navigate("settings") } }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SettingsModule("最近播放", null, Icons.Default.History) { nav.navigate("recent") } }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SettingsModule("离线缓存", null, Icons.Default.Download) { nav.navigate("downloads") } }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SettingsModule("设置", null, Icons.Default.Settings) { nav.navigate("settings") } }
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp), horizontalArrangement = Arrangement.Center) {
@@ -1468,7 +1474,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
     val view = LocalView.current
     val lyricHaptics = LocalHapticFeedback.current
     val crownHaptics = rememberCrownHaptics()
-    val lyricCrown = rememberCrownScroll(listState, !locked && pager.currentPage == PLAYER_LYRICS_PAGE) {
+    val lyricCrown = rememberCrownScroll(listState, !locked && pager.settledPage == PLAYER_LYRICS_PAGE) {
         manualLyricSelection = true
         manualLyricInteraction++
     }
@@ -1480,7 +1486,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
         }
         return true
     }
-    val seekInputEnabled = seekEnabled && !locked && pager.currentPage == PLAYER_CONTROLS_PAGE &&
+    val seekInputEnabled = seekEnabled && !locked && pager.settledPage == PLAYER_CONTROLS_PAGE &&
         !showVolumePanel && !showPlaylistDialog && !showQualityDialog && !showModeDialog && !showOptionsDialog
     fun applySeek(pixels: Float, timeMs: Long): Boolean {
         if (seekInputEnabled && (!loading || seekPreview != null) && vm.offerCrownSeek(track.id, pixels, timeMs)) crownHaptics.tick()
@@ -1492,10 +1498,10 @@ private fun decodeServerQrImage(value: String) = runCatching {
         else applyVolumeStep(-direction, android.os.SystemClock.uptimeMillis())
     })
     fun handleRotary(pixels: Float, timeMs: Long): Boolean {
-        if (locked) return true
-        if (pager.currentPage == PLAYER_QUEUE_PAGE && !showVolumePanel) return false
+        if (locked || pager.isScrollInProgress) return true
+        if (pager.settledPage == PLAYER_QUEUE_PAGE && !showVolumePanel) return false
         if (!showVolumePanel) return when {
-            pager.currentPage == PLAYER_LYRICS_PAGE -> lyricCrown.offer(pixels, timeMs)
+            pager.settledPage == PLAYER_LYRICS_PAGE -> lyricCrown.offer(pixels, timeMs)
             seekInputEnabled -> applySeek(pixels, timeMs)
             else -> true
         }
@@ -1541,8 +1547,8 @@ private fun decodeServerQrImage(value: String) = runCatching {
         }
     }
     DisposableEffect(vm) { onDispose { vm.finishCrownSeek() } }
-    LaunchedEffect(pager.currentPage, showVolumePanel, locked, showOptionsDialog, showQualityDialog, showModeDialog, showPlaylistDialog) {
-        if (pager.currentPage != PLAYER_CONTROLS_PAGE || showVolumePanel || locked || showOptionsDialog || showQualityDialog || showModeDialog || showPlaylistDialog) vm.finishCrownSeek()
+    LaunchedEffect(pager.settledPage, showVolumePanel, locked, showOptionsDialog, showQualityDialog, showModeDialog, showPlaylistDialog) {
+        if (pager.settledPage != PLAYER_CONTROLS_PAGE || showVolumePanel || locked || showOptionsDialog || showQualityDialog || showModeDialog || showPlaylistDialog) vm.finishCrownSeek()
     }
     suspend fun centerLyric(index: Int) {
         if (index !in lyrics.indices) return
@@ -1584,17 +1590,17 @@ private fun decodeServerQrImage(value: String) = runCatching {
             manualLyricSelection = false
         }
     }
-    LaunchedEffect(track.id, active, lyrics.size, manualLyricSelection, pager.settledPage, pager.isScrollInProgress) {
+    LaunchedEffect(track.id, active, lyrics.size, manualLyricSelection, pager.settledPage) {
         if (pager.settledPage == PLAYER_LYRICS_PAGE && !pager.isScrollInProgress && active >= 0 && lyrics.isNotEmpty() && !manualLyricSelection) {
             centerLyric(active)
         }
     }
-    LaunchedEffect(track.id, pager.currentPage, lyricChromeInteraction, locked) {
-        if (pager.currentPage == PLAYER_LYRICS_PAGE && !locked) {
+    LaunchedEffect(track.id, pager.settledPage, lyricChromeInteraction, locked) {
+        if (pager.settledPage == PLAYER_LYRICS_PAGE && !locked) {
             lyricChromeVisible = true
             delay(2_200)
             lyricChromeVisible = false
-        } else if (pager.currentPage == PLAYER_CONTROLS_PAGE) {
+        } else if (pager.settledPage == PLAYER_CONTROLS_PAGE) {
             lyricChromeVisible = true
         }
     }
@@ -1720,7 +1726,7 @@ private fun decodeServerQrImage(value: String) = runCatching {
                                             renderProgress = karaokeProgress,
                                             wordTimedLine = if (timed) line else null,
                                             playbackPositionMs = if (timed) position + lyricOffset else 0L,
-                                            playing = isPlaybackLine && playing && pager.currentPage == PLAYER_LYRICS_PAGE,
+                                            playing = isPlaybackLine && playing && pager.settledPage == PLAYER_LYRICS_PAGE,
                                             lowPower = lowPowerPlayer,
                                             centered = centerLyrics,
                                             animationMillis = motionDuration,
